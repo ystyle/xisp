@@ -2113,13 +2113,21 @@ M36 登记的第二个遗留问题。
 
 8 个发布成员 lockstep 0.9.3 → 0.9.4（成员间依赖 11 处）。
 
-### 发版中踩到的三件事
+### 发版记录（含一条更正）
 
-1. **`cjpm ws bump` 仍漏改 4 处**：`xisp_net` / `xisp_httpd` 的 `[test-dependencies]`、
-   `xisp_tests` / `xisp_examples` 的 version。与 0.9.0 / 0.9.2 两轮一模一样，工具侧未修。
-2. **成员自己的 `cjpm.lock` 不在 bump 里**：6 个成员的 lock 是 bundle 时才变成 0.9.4 的，
+1. **`[test-dependencies]` 早就修好了，是我误报**：`cjpm ws bump` 自 cjpm-ws **0.1.7**
+   （2026-11-20，`src/sync.cj` 的 `targetsFor` 补了 `testDeps`）起就会改
+   `[test-dependencies]`。0.9.3 发版时本机装的还是 0.1.6，所以那轮确实漏；本轮（0.9.4）
+   装的是 0.1.7，bump **已经改了**，我随后那两条 `sed` 是空操作，却按旧笔记写成了
+   「第三轮复现」。
+   复核方法：干净 worktree 上 `cjpm ws bump 0.9.5 -w`，`xisp_httpd` / `xisp_net` 的
+   `[test-dependencies]` 都会变成 0.9.5；`~/.cjpm/bin/cjpm-ws` 与
+   `cjpm-ws/target/release/bin/cjpm-ws` 的 sha256 一致（都是 0.1.7）。
+2. **真正仍要手工补的是测试/示例包的 version**：`sync` 按设计只遍历**已发布成员**，
+   `xisp_tests` / `xisp_examples` 不参与；本轮这两处是手工改的。
+3. **成员自己的 `cjpm.lock` 不在 bump 里**：6 个成员的 lock 是 bundle 时才变成 0.9.4 的，
    本轮随发版结果一起提交。
-3. **bundle 需要 stdx 环境**：漏了 `eval "$(cjvs stdx-env bash)"` 时，`xisp_net` 报
+4. **bundle 需要 stdx 环境**：漏了 `eval "$(cjvs stdx-env bash)"` 时，`xisp_net` 报
    `imports package 'stdx.net.http' ... not added as a dependency` —— 措辞指向
    `cjpm.toml` 漏依赖，实际是 `CANGJIE_STDX_PATH` 展开为空。本轮为此中断过一次发布
    （已发的 xisp / xisp_bc / xisp_httpd / xisp_json 不受影响，补齐环境后从 xisp_net 续发）。
