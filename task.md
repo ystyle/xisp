@@ -2003,3 +2003,42 @@ xisp 653 测试全过，无回归。
 
 8 个成员已发官方中心仓（索引 + 制品均验证，制品解包核对通过：顶层只有
 README.md / cjpm.toml / src）。
+
+---
+
+## M36: 词法器非法 Rune 零进度（合入 GitHub PR #1）
+
+外部 PR（`fix/lexer-invalid-rune-progress`，zhouyunding）修 `Lexer.nextToken()`
+末级分派对非法字符的处理。
+
+### 问题
+
+末级的 `else` 无条件调用 `readSymbol()`，而 `readSymbol()` 只在 `isSymbolChar`
+成立时才前进。`|` / `~` / emoji / NUL / 全角空格这类字符没有任何分支认领，
+`readSymbol()` 循环零进度、返回空 `Symbol`；`tokenize()` 的
+`while (token != Token.EOF)` 于是永不结束——REPL 里输入一个 `|` 就挂住，
+跑含这类字符的 `.lisp` 文件同理。合法输入不受影响、非法输入不终止的静默挂死，
+比直接报错难查得多。
+
+### 修复
+
+末级分派先判 `isSymbolChar`：合法符号沿用 `readSymbol()`，其余消费一个 Rune
+并返回既有的 `Token.Error("Syntax error: unexpected character ...")`。
+`Parser.parseExpression()` 本来就把 `Token.Error` 转成 `ErrorType.SyntaxError`，
+公开 API 不变。守卫处补了注释说明「必须消费」的契约，防止被当成冗余判断删掉。
+
+### 验证
+
+- 基线（`98a941b`，0.9.3）：`Lexer("|")` 两次 `nextToken()`，第二个不是 EOF、
+  第一个不是 Error —— 问题在合入前仍成立。
+- 全工作区 `cjpm test`：657 通过（653 既有 + 4 新增）。
+- 没有加「`tokenize()` 会终止」的直接断言：守卫被删时该用例会挂死而不是失败，
+  宁可沿用 `nextToken()` 前进的间接断言。
+
+### 遗留（已另立卡）
+
+- `skipWhitespace()` 只认 `isAsciiWhiteSpace()`，全角空格 / NBSP / U+2028
+  现在报 `unexpected character`（改前是死循环）。
+- 同文件 `readInterpolateString()` 在 `parts` 为空时用 `parts[parts.size - 1]`：
+  `#"` 之后紧跟转义的输入（如 `#"\n"`）实测抛 `index: -1`，合法输入上的崩溃。
+

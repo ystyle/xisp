@@ -462,8 +462,13 @@ public class Lexer {
                 } else {
                     this.readSymbol()
                 }
-            } else {
+            } else if (this.isSymbolChar(r)) {
                 this.readSymbol()
+            } else {
+                // 非法 Rune 必须消费掉一个：readSymbol() 只在 isSymbolChar 成立时才前进，
+                // 零进度返回空 Symbol 会让 tokenize() 的 while (token != Token.EOF) 永不结束
+                this.advance()
+                Token.Error("Syntax error: unexpected character '${r}'")
             }
         } else {
             Token.EOF
