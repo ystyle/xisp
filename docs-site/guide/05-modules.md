@@ -26,7 +26,7 @@ Xisp 有两种加载模式，由 Loader 策略控制：
 模块示例依赖 xisp 仓库自带的 `examples/05-modules/modules_demo` 教学模块。请先克隆源码：
 
 ```bash
-git clone https://gitcode.com/ystyle/xisp.git
+git clone https://atomgit.com/ystyle/xisp.git
 cd xisp
 
 # 编译

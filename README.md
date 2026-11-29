@@ -383,19 +383,17 @@ class Point <: LispDeserializable<Point> {
 
 ## 仓库
 
-三个仓库是同一份代码（每次发版同步），区别只在谁进日常巡查：
-
 - **AtomGit（主站）** — Issue / PR 首选：[atomgit.com/ystyle/xisp](https://atomgit.com/ystyle/xisp)
-- **gitcode** — 推送源（提交从这里进，再同步到主站与镜像）：[gitcode.com/ystyle/xisp](https://gitcode.com/ystyle/xisp)
+  （原 GitCode 换的新域名 / 新品牌，`gitcode.com/ystyle/xisp` 是同一个仓）
 - **GitHub** — 镜像，CI 与 Release 跑在这里：[github.com/ystyle/xisp](https://github.com/ystyle/xisp)
 
 ## 贡献
 
 欢迎贡献代码、报告问题或提出建议！
 
-**Issue 与 PR 请优先提到 [AtomGit 主站](https://atomgit.com/ystyle/xisp)**：三个仓库是同一份
-代码，但只有主站进日常巡查。GitHub 镜像上的 PR 也会看（已经合入过外部贡献），只是不保证
-响应时效——如果急着推进，把 patch 提到主站或贴到 issue 里。
+**Issue 与 PR 请优先提到 [AtomGit 主站](https://atomgit.com/ystyle/xisp)**：主站与 GitHub
+镜像是同一份代码，但只有主站进日常巡查。GitHub 镜像上的 PR 也会看（已经合入过外部贡献），
+只是不保证响应时效——如果急着推进，把 patch 提到主站或贴到 issue 里。
 
 ## 许可证
 

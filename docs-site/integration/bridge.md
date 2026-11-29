@@ -454,7 +454,7 @@ main() {
 }
 ```
 
-> 本示例有对应的**可编译版本**：[`xisp_examples/src/bridge_demo/main.cj`](https://gitcode.com/ystyle/xisp/blob/master/xisp_examples/src/bridge_demo/main.cj)。
+> 本示例有对应的**可编译版本**：[`xisp_examples/src/bridge_demo/main.cj`](https://atomgit.com/ystyle/xisp/blob/master/xisp_examples/src/bridge_demo/main.cj)。
 > 文档里的 API 名字受它的编译校验保护；改这里请同步改那份。
 
 ::: tip 实参按值注入
