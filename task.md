@@ -2098,6 +2098,50 @@ M36 登记的第二个遗留问题。
 - 词法器：`#"\n"` / `#"\tA"` / `#"\nworld"` 都产出单个 `Token.String`，内容与预期一致。
 - 契约层：`evaluator.eval` 之后 `#"\n"` → `Str("\n")`、`#"\tA"` → `Str("\tA")`。
 - 全工作区 `cjpm test`：664 通过（662 + 2）。
+---
+
+## v0.9.4（2026-11-29）
+
+词法器三处修复，全在 `core/src/parser/lexer.cj`：
+
+1. **非法 Rune 零进度**（GitHub PR #1，作者 zhouyunding）：`nextToken()` 末级分派对未认领的
+   Rune 直接调 `readSymbol()`，后者零进度返回空 `Symbol`，`tokenize()` 永不 EOF。
+2. **空白按 Unicode 判定**（M37）：`skipWhitespace()` 改用 `Rune.isWhiteSpace()`；
+   非法字符的报错补码点（`U+007C`）。
+3. **插值字符串以转义开头**（M38）：`#"` 后第一位是转义时 `parts[-1]` 越界，
+   异常穿出 `tokenize()`。
+
+8 个发布成员 lockstep 0.9.3 → 0.9.4（成员间依赖 11 处）。
+
+### 发版中踩到的三件事
+
+1. **`cjpm ws bump` 仍漏改 4 处**：`xisp_net` / `xisp_httpd` 的 `[test-dependencies]`、
+   `xisp_tests` / `xisp_examples` 的 version。与 0.9.0 / 0.9.2 两轮一模一样，工具侧未修。
+2. **成员自己的 `cjpm.lock` 不在 bump 里**：6 个成员的 lock 是 bundle 时才变成 0.9.4 的，
+   本轮随发版结果一起提交。
+3. **bundle 需要 stdx 环境**：漏了 `eval "$(cjvs stdx-env bash)"` 时，`xisp_net` 报
+   `imports package 'stdx.net.http' ... not added as a dependency` —— 措辞指向
+   `cjpm.toml` 漏依赖，实际是 `CANGJIE_STDX_PATH` 展开为空。本轮为此中断过一次发布
+   （已发的 xisp / xisp_bc / xisp_httpd / xisp_json 不受影响，补齐环境后从 xisp_net 续发）。
+
+### 发布结果（2026-11-29）
+
+| 成员 | 索引 | 制品 | 大小 | 文件 / .cj |
+|---|---|---|---|---|
+| `ystyle::xisp` | ✅ | 200 | 140940 | 61 / 59 |
+| `ystyle::xisp_bc` | ✅ | 200 | 55020 | 10 / 8 |
+| `ystyle::xisp_httpd` | ✅ | 200 | 13483 | 6 / 4 |
+| `ystyle::xisp_json` | ✅ | 200 | 11651 | 6 / 4 |
+| `ystyle::xisp_net` | ✅ | 200 | 12425 | 5 / 3 |
+| `ystyle::xisp_terminal` | ✅ | 200 | 6322 | 7 / 5 |
+| `ystyle::xisp_repl` | ✅ | 200 | 14885 | 13 / 11 |
+| `ystyle::xisp_cli` | ✅ | 200 | 2644 | 3 / 1 |
+
+索引 sha256 与下载到的制品逐字节一致（8/8）；制品顶层只有 `README.md` / `cjpm.toml` / `src`，
+没有 `docs/` `docs-site/` `examples/` `tests/`；成员间依赖全部指向 0.9.4。
+
+tag `v0.9.4` 已推送到 gitcode 与 GitHub 镜像。
+
 
 
 
