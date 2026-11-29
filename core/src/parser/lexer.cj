@@ -346,26 +346,18 @@ public class Lexer {
                 let nextR = this.advance()
                 if (let Some(nr) <- nextR) {
                     // 处理转义字符
-                    if (nr == r'n') {
-                        parts[parts.size - 1] += "\n"
-                    } else if (nr == r't') {
-                        parts[parts.size - 1] += "\t"
-                    } else if (nr == r'r') {
-                        parts[parts.size - 1] += "\r"
-                    } else if (nr == r'"') {
-                        parts[parts.size - 1] += "\""
-                    } else if (nr == r'\\') {
-                        parts[parts.size - 1] += "\\"
-                    } else {
-                        parts[parts.size - 1] += nr.toString()
+                    let decoded = match (nr) {
+                        case r'n' => "\n"
+                        case r't' => "\t"
+                        case r'r' => "\r"
+                        case r'"' => "\""
+                        case r'\\' => "\\"
+                        case _ => nr.toString()
                     }
+                    this.appendPart(parts, decoded)
                 }
             } else {
-                if (parts.size == 0) {
-                    parts.add(r.toString())
-                } else {
-                    parts[parts.size - 1] += r.toString()
-                }
+                this.appendPart(parts, r.toString())
             }
         }
 
@@ -382,6 +374,20 @@ public class Lexer {
             }
         }
         Token.String(combined)
+    }
+
+    /**
+     * 把内容追加到插值字符串的最后一个片段
+     *
+     * 转义可以出现在 `#"` 之后的第一位，此时还没有任何片段；直接
+     * `parts[parts.size - 1]` 会越界（曾经抛 `index: -1`）。
+     */
+    private func appendPart(parts: ArrayList<String>, content: String) {
+        if (parts.isEmpty()) {
+            parts.add(content)
+        } else {
+            parts[parts.size - 1] += content
+        }
     }
 
     /**

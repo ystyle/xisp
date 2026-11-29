@@ -284,6 +284,18 @@ class LexerTest {
         }
     }
 
+@TestCase
+    func testInterpolateStringLeadingEscape() {
+        // 转义出现在 #" 之后第一位：原先 parts 还是空的，parts[parts.size - 1] 越界
+        let inputs = ["#\"\\n\"", "#\"\\tA\"", "#\"\\nworld\""]
+        let expected = ["::INTERPOLATE::\n", "::INTERPOLATE::\tA", "::INTERPOLATE::\nworld"]
+        for (i in 0..inputs.size) {
+            let tokens = Lexer(inputs[i]).tokenize()
+            @Expect(tokens.size == 1)
+            @Expect(tokens[0] == Token.String(expected[i]))
+        }
+    }
+
     @TestCase
     func testTokenize() {
         for (testIdx in 0..lexerTests.size) {

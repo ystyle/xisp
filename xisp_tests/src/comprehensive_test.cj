@@ -89,6 +89,24 @@ class ComprehensiveTest {
     }
 
     @TestCase
+    func testInterpolationLeadingEscape() {
+        // 转义出现在 #" 之后第一位：原先词法器里 parts 为空，parts[-1] 直接抛越界
+        let env = Environment()
+        BuiltinFunctions.registerAll(env)
+        Bridge.registerStdCollection(env)
+        let evaluator = Evaluator(env)
+
+        let inputs = ["#\"\\n\"", "#\"\\tA\""]
+        let expected = ["\n", "\tA"]
+        for (i in 0..inputs.size) {
+            match (evaluator.eval(Parser.parseSingleFromString(inputs[i]))) {
+                case Str(s) => @Expect(s == expected[i])
+                case _ => @Fail("interpolated string with leading escape should evaluate to Str")
+            }
+        }
+    }
+
+    @TestCase
     func testThreadFirstMacro() {
         println("\n=== 测试管道操作符 ===")
         let env = Environment()

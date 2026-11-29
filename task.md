@@ -2074,6 +2074,30 @@ M36 合入后暴露出来的相邻缺口。
 
 ### 遗留
 
-`readInterpolateString()` 的 `parts[-1]` 崩溃（M36 里登记），下一轮修。
+`readInterpolateString()` 的 `parts[-1]` 崩溃（M36 里登记）。**M38 已修。**
+---
+
+## M38: 插值字符串以转义开头不再越界
+
+M36 登记的第二个遗留问题。
+
+### 问题
+
+`readInterpolateString()` 读到转义时直接 `parts[parts.size - 1] += ...`。转义出现在
+`#"\n"` 这类输入的第一位时 `parts` 还是空的，于是抛 `index: -1` —— 这是**合法输入**
+上的崩溃，不是语法错误，异常还会穿出 `tokenize()` 到调用方。
+
+### 修复
+
+把「追加到最后一个片段」收成一个 `appendPart(parts, content)`：`parts` 为空时先建
+一个片段。转义分支先 `match` 解码成字符串再走同一个追加路径，顺带把 6 处重复的
+`parts[parts.size - 1] += ...` 收敛掉 —— 是去掉这一类错误，不是特判开头一位。
+
+### 验证
+
+- 词法器：`#"\n"` / `#"\tA"` / `#"\nworld"` 都产出单个 `Token.String`，内容与预期一致。
+- 契约层：`evaluator.eval` 之后 `#"\n"` → `Str("\n")`、`#"\tA"` → `Str("\tA")`。
+- 全工作区 `cjpm test`：664 通过（662 + 2）。
+
 
 
