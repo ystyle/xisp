@@ -23,3 +23,6 @@ target-win
 
 # VSCode debug config dir
 .arts/
+
+# 三模式对照时可能落在仓库根目录的输出样本
+/.a[0-9]*.out
