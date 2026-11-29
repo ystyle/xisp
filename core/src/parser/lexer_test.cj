@@ -190,6 +190,16 @@ var lexerTests = ArrayList<LexerTestItem>([
          Token.String("|~😀"), Token.String("::INTERPOLATE::|~😀")]
     ),
     LexerTestItem("#", [Token.Symbol("#")]),
+    // Unicode 空白：全角空格 / NBSP / 行分隔符 / 段分隔符 / NEL 都按空白处理
+    LexerTestItem(
+        "(+ 1\u{3000}2\u{00A0}3\u{2028}4\u{2029}5\u{0085}6)",
+        [Token.LeftParen, Token.Symbol("+"), Token.Int(1), Token.Int(2), Token.Int(3),
+         Token.Int(4), Token.Int(5), Token.Int(6), Token.RightParen]
+    ),
+    LexerTestItem(
+        "前面\u{3000}后面",
+        [Token.Symbol("前面"), Token.Symbol("后面")]
+    ),
     // 不是 shebang（只有 #，后面不是 !）
     LexerTestItem(
         "#not a shebang\n(define x 42)",
@@ -240,6 +250,38 @@ class LexerTest {
         }
         @Expect(lexer.nextToken() == Token.Int(-42))
         @Expect(lexer.nextToken() == Token.EOF)
+    }
+
+    @TestCase
+    func testUnicodeWhitespaceSeparatesSymbols() {
+        for (ws in ["\u{3000}", "\u{00A0}", "\u{1680}", "\u{2028}", "\u{2029}", "\u{0085}"]) {
+            let tokens = Lexer("a" + ws + "b").tokenize()
+            @Expect(tokens.size == 2)
+            @Expect(tokens[0] == Token.Symbol("a"))
+            @Expect(tokens[1] == Token.Symbol("b"))
+        }
+    }
+
+    @TestCase
+    func testUnicodeWhitespaceAtLineStartIsSkipped() {
+        // 全角空格出现在行首 / 括号内也不该产生 token
+        let tokens = Lexer("\u{3000}(define\u{3000}x\u{3000}1)").tokenize()
+        @Expect(tokens.size == 5)
+        @Expect(tokens[0] == Token.LeftParen)
+        @Expect(tokens[1] == Token.Symbol("define"))
+    }
+
+    @TestCase
+    func testUnexpectedCharacterReportsCodePoint() {
+        // 控制字符 / 不可见字符：光看字面量看不出是哪一个，报错要带码点
+        let inputs = ["|", "\u{0007}", "😀"]
+        let expected = ["U+007C", "U+0007", "U+1F600"]
+        for (i in 0..inputs.size) {
+            match (Lexer(inputs[i]).nextToken()) {
+                case Token.Error(message) => @Expect(message.contains(expected[i]))
+                case _ => @Fail("expected an error for: ${inputs[i]}")
+            }
+        }
     }
 
     @TestCase

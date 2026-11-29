@@ -76,10 +76,14 @@ public class Lexer {
 
     /**
      * 跳过空白字符
+     *
+     * 按 Unicode White_Space 判断（含全角空格 U+3000、NBSP U+00A0、行/段分隔符
+     * U+2028 / U+2029 等）。只认 ASCII 空白时，中文输入环境下极常见的全角空格
+     * 会被当成非法字符报语法错误。
      */
     private func skipWhitespace() {
         while (let Some(r) <- this.peek()) {
-            if (!r.isAsciiWhiteSpace()) {
+            if (!r.isWhiteSpace()) {
                 break
             }
             this.advance()
@@ -466,9 +470,11 @@ public class Lexer {
                 this.readSymbol()
             } else {
                 // 非法 Rune 必须消费掉一个：readSymbol() 只在 isSymbolChar 成立时才前进，
-                // 零进度返回空 Symbol 会让 tokenize() 的 while (token != Token.EOF) 永不结束
+                // 零进度返回空 Symbol 会让 tokenize() 的 while (token != Token.EOF) 永不结束。
+                // 报错带上码点：控制字符 / 不可见字符光看字面量看不出来是哪一个。
+                let codePoint = "U+" + UInt32(r).format("04X")
                 this.advance()
-                Token.Error("Syntax error: unexpected character '${r}'")
+                Token.Error("Syntax error: unexpected character '${r}' (${codePoint})")
             }
         } else {
             Token.EOF

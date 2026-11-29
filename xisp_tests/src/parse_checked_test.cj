@@ -45,6 +45,24 @@ class ParseCheckedTest {
         }
     }
 
+    // ==================== Unicode 空白按空白处理 ====================
+
+    @TestCase
+    func testUnicodeWhitespaceAccepted() {
+        // 中文输入法下常见的全角空格 / 不间断空格，不该报语法错误
+        for (input in ["(define\u{3000}x 1)", "(+ 1\u{00A0}2)", "(+ 1\u{2028}2)"]) {
+            match (Parser.parseChecked(input).error) {
+                case Some(e) => @Fail("unicode whitespace should be accepted: ${input}, got: ${e.message}")
+                case None => ()
+            }
+        }
+    }
+
+    @TestCase
+    func testUnexpectedCharacterShowsCodePoint() {
+        @Expect(errorMessage("|").contains("U+007C"))
+    }
+
     // ==================== 不完整输入必须报错 ====================
 
     @TestCase

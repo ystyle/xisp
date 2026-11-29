@@ -2038,7 +2038,42 @@ README.md / cjpm.toml / src）。
 ### 遗留（已另立卡）
 
 - `skipWhitespace()` 只认 `isAsciiWhiteSpace()`，全角空格 / NBSP / U+2028
-  现在报 `unexpected character`（改前是死循环）。
+  现在报 `unexpected character`（改前是死循环）。**M37 已修。**
 - 同文件 `readInterpolateString()` 在 `parts` 为空时用 `parts[parts.size - 1]`：
   `#"` 之后紧跟转义的输入（如 `#"\n"`）实测抛 `index: -1`，合法输入上的崩溃。
+
+---
+
+## M37: 词法器按 Unicode 空白分词（全角空格等）
+
+M36 合入后暴露出来的相邻缺口。
+
+### 问题
+
+`skipWhitespace()` 只认 `isAsciiWhiteSpace()`（0x09–0x0D 与 0x20）。中文输入法下
+极常见的全角空格 U+3000、NBSP U+00A0、行/段分隔符 U+2028 / U+2029、NEL U+0085
+都不算空白：M36 之前它们让词法器死循环，M36 之后变成
+`unexpected character '　'` —— 从挂死变成误报语法错误，对中文用户仍然是错的。
+
+### 修复
+
+`skipWhitespace()` 改用 `Rune.isWhiteSpace()`（`std.unicode.UnicodeRuneExtension`，
+按 Unicode White_Space 属性判断，正好覆盖上面这些字符）。
+
+顺带给「非法 Rune」的错误信息补上码点：`unexpected character '|' (U+007C)`。
+控制字符 / 不可见字符只看字面量认不出是哪一个；码点用
+`UInt32(r).format("04X")`（`std.convert.Formattable`），至少补到 4 位。
+
+### 验证
+
+- 词法器：`a<空白>b` 六种 Unicode 空白都切成两个符号；行首 / 括号内的全角空格
+  不产生 token；`(+ 1　2　3　4　5　6)` 整表对照。
+- 契约层：`(define　x 1)` / `(+ 1\u{00A0}2)` / `(+ 1\u{2028}2)` 均无语法错误；
+  `|` 的错误信息包含 `U+007C`。
+- 全工作区 `cjpm test`：662 通过（657 + 5）。
+
+### 遗留
+
+`readInterpolateString()` 的 `parts[-1]` 崩溃（M36 里登记），下一轮修。
+
 
