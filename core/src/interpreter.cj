@@ -129,8 +129,16 @@ public class LispInterpreter {
         // 设置模块加载权限检查回调
         this.evaluator.setModuleLoadChecker({ => this.isModuleLoadAllowed() })
 
-        // 注册内置函数
-        BuiltinFunctions.registerAll(this.env)
+        // 注册内置函数。
+        //
+        // 传 `templateProvider`：core 域里的 `ctx.invoke`（如 `attempt`）必须能拿到
+        // **带后端配置的**求值器，否则 BC/JIT 下回调编译闭包会报
+        // "AST: closure without bytecode backend"。
+        // 这里捕获局部变量而不是 `this` —— init 里 `this` 尚未完全构造；
+        // 而 `evaluator` 是同一实例，选项后续改它的字段即时生效。
+        let builtinTemplate = this.evaluator
+        BuiltinFunctions.registerAll(this.env,
+            templateProvider: Some({ => builtinTemplate }))
         // ②类符号的一等值（接缝 0e）：调用仍走求值器快速路径，
         // 值位置（procedure? / 作参数传递）则从环境取到这里注册的 NativeFunc。
         // 注意：选项在 init 之后才应用，故这里先按默认安装；
@@ -916,8 +924,10 @@ public class LispInterpreter {
         this.env = Environment()
         this.evaluator = Evaluator(this.env)
 
-        // 重新注册内置函数
-        BuiltinFunctions.registerAll(this.env)
+        // 重新注册内置函数（同 init：带上求值器提供者，见那里的注释）
+        let resetTemplate = this.evaluator
+        BuiltinFunctions.registerAll(this.env,
+            templateProvider: Some({ => resetTemplate }))
 
         // 重新注册标准桥接函数
         this.bridge = BridgeManager(this.env)

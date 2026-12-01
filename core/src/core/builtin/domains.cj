@@ -189,6 +189,23 @@ extend BuiltinFunctions {
     }
 
     /**
+     * 求值控制：`attempt` / `attempt-or`
+     *
+     * 单独成域而不是并进 `error` 域，理由是 `escapable` 不同：`error` / `raise` / `assert`
+     * 只是**造出**错误值，不执行任何东西；而 `attempt` 要 `invoke` 宿主传入的 thunk，
+     * 与 `map` / `filter` / `eval` 同类 —— 代码在权限检查之前就能跑起来。
+     *
+     * 并进 `error` 域会让后者被迫标 `escapable: true`，于是 `error` / `raise` / `assert`
+     * 一起被挤出 `PRESET_PURE`。那是纯计算宿主的最小权限环境，少三个符号属于
+     * 无谓的行为变更。
+     */
+    public static func domainControl(): LispCapability {
+        SimpleCapability("control", ["attempt", "attempt-or"],
+            { ctx => registerErrorRecovery(ctx) },
+            escapable: true, hostPolicy: false)
+    }
+
+    /**
      * 异步：`future-get` / `future-try-get` / `future-done?` / `future-pending?` / `future-cancel`
      *
      * `spawn` 不在本域 —— 它是②类求值器拦截（与 `map`/`eval` 同层），不注册到环境，
@@ -213,6 +230,7 @@ extend BuiltinFunctions {
             domainSymbols(),
             domainAliases(),
             domainErrorHelpers(),
+            domainControl(),
             domainMacrosCore(),
             domainAsync(),
         ]

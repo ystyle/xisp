@@ -1,6 +1,7 @@
 package ystyle::xisp.core.builtin
 
 import ystyle::xisp.types.*
+import ystyle::xisp.core.eval.*
 import std.collection.ArrayList
 import std.math.fmod
 
@@ -13,14 +14,19 @@ extend BuiltinFunctions {
     /**
      * 注册所有基础函数到环境
      */
-    public static func registerAll(env: Environment): Unit {
+    public static func registerAll(env: Environment,
+                                   templateProvider!: Option<() -> Evaluator> = None): Unit {
         // 全量装配 = `presetFull` 的域并集。
         //
         // 不再逐个调注册器：那份"平行清单"曾与域集合漂移（`domainPrint` 不在
         // `coreDomains()` 里、`registerModernAliases` 不属任何域），而两份清单
         // 各自的测试都只覆盖自己那条路径，漂移不会被发现。
         // 现在只有**一份**装配逻辑；`testPresetFullCoversRegisterAll` 反向钉住等价性。
-        installDomains(env, presetFull())
+        // 带上宿主求值器的提供者 —— 否则 core 域里的 `ctx.invoke` 拿到的是一个
+        // **没有后端配置**的裸 AST 求值器，于是 `attempt` 这类回调编译闭包的函数
+        // 在 BC/JIT 下报 "AST: closure without bytecode backend"。
+        // 手工装配（只有 Environment）时保持 None，行为与以前一致。
+        installDomains(env, presetFull(), templateProvider: templateProvider)
     }
 
     /**
@@ -37,10 +43,11 @@ extend BuiltinFunctions {
      * @param env 目标环境
      * @param output 输出接收器（每个文本片段一次回调，换行以 "\n" 片段表达）
      */
-    public static func registerPure(env: Environment, output!: Option<(String) -> Unit> = None): Unit {
+    public static func registerPure(env: Environment, output!: Option<(String) -> Unit> = None,
+                                    templateProvider!: Option<() -> Evaluator> = None): Unit {
         // 纯函数子集 = `presetPure`（按 `!escapable && !hostPolicy` 推导）的域并集。
         // 输出通道是 `hostPolicy` 域、默认被排除，由调用方用 `output` 显式接管。
-        installDomains(env, presetPure())
+        installDomains(env, presetPure(), templateProvider: templateProvider)
 
         match (output) {
             case Some(sink) => registerOutput(env, sink)

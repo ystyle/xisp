@@ -41,9 +41,9 @@
 | [谓词](predicates) | `number?` `string?` `symbol?` `list?` `procedure?` `integer?` `float?` `zero?` `positive?` `negative?` `even?` `odd?` `null?` `hashmap?` `external?` `external-type` `type-of` | 17 |
 | [逻辑](logic) | `and` `or` `not` | 3 |
 | [字符串](string) | `str` `string-append` `string=?` `string<` `string>` `string-length` `string-contains?` `string?` `type-of` | 9 |
-| [流程控制](control) | `when` `unless` `incf` `decf` `swap` `negate` `push` `pop` `if-let` `when-let*` `condb` `do` `eval` `macroexpand` `macroexpand-all` `print` `println` `princ` `display` `newline` `error` `raise` `assert` `gensym` | 24 |
+| [流程控制](control) | `when` `unless` `incf` `decf` `swap` `negate` `push` `pop` `if-let` `when-let*` `condb` `do` `eval` `macroexpand` `macroexpand-all` `print` `println` `princ` `display` `newline` `error` `raise` `assert` `attempt` `attempt-or` `gensym` | 26 |
 | [并发](async) | `spawn` `future-get` `future-try-get` `future-done?` `future-pending?` `future-ok?` `future-error` `future-cancel` | 8 |
-| **合计** | | **123** |
+| **合计** | | **125** |
 
 > 表中「数量」是该篇文档覆盖的符号个数；个别符号（如 `type-of`）在多个页面都会讲到，
 > 跨页重复计入。

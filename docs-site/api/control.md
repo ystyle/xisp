@@ -1,13 +1,13 @@
 # 流程控制
 
-本页覆盖条件分支、变量修改宏、元编程与输出/错误函数，共 24 个符号。
+本页覆盖条件分支、变量修改宏、元编程与输出/错误函数，共 26 个符号。
 
 ::: tip 宏、特殊形式与普通函数
 - **宏**（编译期展开）：`when` `unless` `incf` `decf` `swap` `negate` `push` `pop` `do` `defun`
   `condb` `if-let` `when-let*` `let*` `and` `or`
 - **特殊形式**（求值器直接处理）：`macroexpand` `macroexpand-all`
 - **②类符号**（求值器分派，但另有一等值）：`eval`
-- **普通函数**：`print` `println` `princ` `display` `newline` `error` `raise` `assert` `gensym`
+- **普通函数**：`print` `println` `princ` `display` `newline` `error` `raise` `assert` `attempt` `attempt-or` `gensym`
 
 用 `type-of` 可以区分宏与过程：宏返回 `"macro"`，过程返回 `"procedure"`。
 
@@ -382,6 +382,83 @@ Common Lisp 风格的 `define`。
 (assert (= 1 1) "ok")     ; => true
 (assert #f "custom msg")  ; => [RuntimeError] "custom msg"
 ```
+
+---
+
+## 错误恢复
+
+### 为什么需要 `attempt`
+
+0.6 起错误一律**短路传播**：参数位置、`define`、表达式序列都不绑定错误值。
+于是「尝试 A，失败就做 B」写不出来，而且**失败原因会被后续表达式盖掉**：
+
+```lisp
+(define r (risky-op))     ; 失败时 r 根本没绑定
+(+ r 1)                   ; => [UnboundVariable] Undefined variable: 'r'
+;; 真正的原因（比如 "permission denied"）被这条表达式的错误掩盖了
+```
+
+在长脚本里，这种错误叠错误会把排障方向带偏到完全无关的地方。
+
+### `attempt` - 把错误变成可检出的值
+
+签名：`(attempt thunk)`
+
+求值 `thunk`（一个不带参数的函数），成功返回 `{:ok #t :value 结果}`，
+失败返回 `{:ok #f :kind 错误类型 :message 消息}`（有调用栈时还会带 `:stack`）。
+
+```lisp
+(attempt (lambda () 42))
+;; => {"ok": true, "value": 42}
+
+(attempt (lambda () (undefined-fn)))
+;; => {"ok": false, "kind": "UndefinedFunction", "message": "Undefined function: 'undefined-fn'"}
+```
+
+::: warning 必须包一层 `lambda`
+`(attempt expr)` 做不到 —— `expr` 会在**参数位置**就被求值并短路，`attempt`
+拿不到控制权。这不是设计选择，是「错误即值 + 短路传播」的语义决定的。
+:::
+
+### `attempt-or` - 失败就做别的事
+
+签名：`(attempt-or thunk fallback)`
+
+成功时**直接返回** `thunk` 的结果（不包一层）；失败时把错误信息传给
+`fallback`，返回它的结果。
+
+```lisp
+;; 先试着读文件，读不到就列目录
+(attempt-or
+  (lambda () (read-file "data.txt"))
+  (lambda (err) (list-dir ".")))
+
+;; fallback 里可以看错误细节
+(attempt-or
+  (lambda () (parse-number s))
+  (lambda (err) (println (str "解析失败：" (hashmap-get err "message"))) 0))
+```
+
+### 用 `if` 自己分派
+
+需要区分不同错误类型时，用 `attempt` 拿到完整信息再判断：
+
+```lisp
+(define r (attempt (lambda () (risky-op))))
+(if (hashmap-get r "ok")
+    (hashmap-get r "value")
+    (if (= (hashmap-get r "kind") "NetworkError")
+        (retry-later)
+        (error (hashmap-get r "message"))))
+```
+
+### 边界
+
+`attempt` 只接住**求值过程中产生**的错误。它自己内部的错误（参数不是函数等）
+照常抛出。
+
+它也不会让程序「继续执行错误之后的部分」—— 错误仍然是一个值，
+只是现在你可以`检查`它。
 
 ---
 

@@ -33,6 +33,7 @@
 - ✅ M31: HTTP 服务端（新成员 xisp_httpd，基于 tachyon）
 - ✅ M32: JSON 序列化（json-dump）
 - ✅ M33: 发版 0.8.0（HTTP 服务端 + JSON 序列化）
+- ✅ M39: 错误恢复（`attempt` / `attempt-or`）+ 补齐 core 域 `ctx.invoke` 的 provider
 
 ---
 
@@ -1989,6 +1990,11 @@ xisp 653 测试全过，无回归。
 
 （按约定本轮不发版 —— `xisp-sci` 用 path 依赖顶着，等数组模块稳定后统一发。）
 
+> **遗留（M39 补）**：这次只在 provider **不为 `None`** 时生效。而默认装配路径
+> `LispInterpreter.init()` → `registerAll(env)` → `installDomains(env, presetFull())`
+> **根本没传 provider**，于是 core 域走 `case None` 分支，刷新从未发生。
+> 当时没暴露是因为 core 域里没有需要 `invoke` 的函数 —— 直到 M39 加入 `attempt`。
+
 ---
 
 ## v0.9.2（2026-11-19）
@@ -2153,3 +2159,90 @@ tag `v0.9.4` 已推送到 gitcode 与 GitHub 镜像。
 
 
 
+---
+
+## M39: 错误恢复 —— `attempt` / `attempt-or` ✅
+
+> 触发点：下游 `atelier` 升级到 xisp 0.9.4 时，PTC 运行循环里
+> 「尝试 A，失败就做 B」写不出来，且**失败原因被后续表达式掩盖**。
+
+### 问题
+
+0.6 起错误一律短路传播（参数位置、`define`、表达式序列都不绑定错误值）：
+
+```lisp
+(define r (tools::rm_rf {}))    ; 失败时 r 根本没绑定
+(+ r 1)                         ; → Undefined variable: 'r'
+;; 真正的原因 "denied by trust gate" 被这条表达式的错误盖掉了
+```
+
+在长脚本里，这个「错误 × 错误」的叠加会把排障方向带偏到完全无关的地方。
+
+### 为什么不必改求值器
+
+错误是 `LispValue.Error(...)` —— **一个值**，不是 Cangjie 异常。短路发生在求值器
+把子表达式结果往上抛的地方，不是错误的固有属性。
+
+`CapabilityContext.invoke` 跳过了那个上下文，返回 `LispValue` 本身
+（`applyFunction` 的所有出错路径都**返回** `Error` 值，不抛异常）。
+所以一个普通高阶函数就够。
+
+代价是**必须接受 thunk**：
+`(attempt (lambda () ...))` ✅ ／ `(attempt expr)` ❌（后者在参数位置就短路了）。
+这不是设计选择，是语义决定的。
+
+### 契约
+
+```lisp
+(attempt (lambda () 42))                 ; → {:ok #t :value 42}
+(attempt (lambda () (undefined-fn)))     ; → {:ok #f :kind "UndefinedFunction" :message "..."}
+(attempt-or (lambda () risky)            ; 成功 → 裸值
+            (lambda (err) fallback))      ; 失败 → fallback 的结果
+```
+
+`attempt-or` 成功时**不包一层** —— 常见路径保持轻量。
+
+### 域划分
+
+新建 `control` 域（`escapable: true`），而不是并进已有的 `error` 域。
+理由：`error` / `raise` / `assert` 只是**造出**错误值；`attempt` 要 `invoke`
+宿主传入的 thunk，与 `map` / `filter` / `eval` 同类。并进 `error` 域会让后者被迫
+标 `escapable: true`，于是三个符号一起被挤出 `PRESET_PURE` —— 那是纯计算宿主的
+最小权限环境，少三个符号属于无谓的行为变更。`testPurePresetBoundary` 钉住这条边界。
+
+### 顺带修的真 bug：core 域的 `ctx.invoke` 从来没拿到后端配置
+
+`LispInterpreter.init()` 调 `BuiltinFunctions.registerAll(this.env)`，而
+`registerAll` → `installDomains(env, presetFull())` **没传 `templateProvider`**。
+
+于是 core 域的 `ctx.invoke` 用的是一个**只有 AST 配置**的求值器。在 BC/JIT 下
+调用编译闭包会报 `AST: closure without bytecode backend`。
+
+**为什么一直没暴露**：此前 core 域里没有任何函数需要 `ctx.invoke` ——
+`map` / `filter` / `reduce` 是②类求值器拦截，不在域里；而 `csv-each` / `group-agg`
+在 `xisp_io` / `xisp_stats`，走 `withDomains()` 装配（那条路**传了** provider）。
+`attempt` 是第一个落在 core 域、又要回调宿主代码的函数，于是踩中。
+
+修法：`registerAll` / `registerPure` 增加 `templateProvider` 可选参数，
+`init()` 与 `reset()` 传 `Some({ => <求值器实例> })`（捕获局部变量而非 `this`，
+因为 init 里 `this` 尚未构造完；但 `evaluator` 是同一实例，后续配置改动即时生效）。
+
+### 测试
+
+`xisp_tests/src/error_recovery_test.cj`，13 条：
+
+| 组 | 覆盖 |
+|---|---|
+| `AttemptTest` | 成功 / 求值错误 / 宿主拒绝 / **失败原因不被掩盖** / 非 thunk 报错 / 嵌套 |
+| `AttemptOrTest` | 成功返回裸值 / fallback 收到错误 / A 失败做 B / 三种参数校验 |
+| `ErrorRecoveryBackendTest` | **三后端一致**（这一条抓出了上面的 provider bug） |
+| `ControlDomainMetadataTest` | 域属性 / **PRESET_PURE 边界** / 清单与实现一致 |
+
+全量 678 个用例通过。
+
+### 没做什么
+
+- **没加 Core 特殊形式 `try`**：`(try expr)` 这种不含 lambda 的写法必须由求值器拦截，
+  是另一条路。thunk 形态够用，且不需要动核心语义。
+- **没让工具绑定返回 `{:ok #f}`**：那会把「错误是值」反转成「错误是数据」，
+  所有工具绑定的返回形状都要跟着变，且有退化回「静默失败」的风险。
