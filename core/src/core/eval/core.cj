@@ -201,6 +201,10 @@ extend Evaluator {
             case "filter" => Some(this.evalFilter(rest))
             case "reduce" => Some(this.evalReduce(rest))
             case "for-each" => Some(this.evalForEach(rest))
+            // 命令式循环：必须是求值器形式 —— 做成宏会展开成递归，
+            // 而没有 TCO 时递归上限约 500 层。见 loop_forms.cj 文件头。
+            case "while" => Some(this.evalWhile(rest))
+            case "dotimes" => Some(this.evalDotimes(rest))
             case "match" => Some(this.evalMatch(rest))
             // ②求值器拦截：实参必须在**新线程里**求值，故不能是普通函数
             case "spawn" => Some(this.evalSpawn(rest))

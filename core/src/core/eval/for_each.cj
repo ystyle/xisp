@@ -53,8 +53,14 @@ extend Evaluator {
         var current: LispValue = cell.cdr
         while (let Cons(currCell) <- current) {
             let listValue = this.eval(currCell.car)
+            // ndarray 这类外部可索引值先摊平成链；不可迭代则报错（不再静默）
+            let coerced = match (iterableAsList(listValue)) {
+                case Some(v) => v
+                case None => return LispValue.Error(XispError(ErrorType.TypeError,
+                    "for-each 需要一个列表或可索引的外部值，得到 " + listValue.toString()))
+            }
             let items = ArrayList<LispValue>()
-            var item: LispValue = listValue
+            var item: LispValue = coerced
             while (let Cons(itemCell) <- item) {
                 items.add(itemCell.car)
                 item = itemCell.cdr

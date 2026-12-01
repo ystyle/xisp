@@ -34,6 +34,7 @@
 - ✅ M32: JSON 序列化（json-dump）
 - ✅ M33: 发版 0.8.0（HTTP 服务端 + JSON 序列化）
 - ✅ M39: 错误恢复（`attempt` / `attempt-or`）+ 补齐 core 域 `ctx.invoke` 的 provider
+- ✅ M40: 循环形式 `while` / `dotimes` + 高阶函数支持 `LispExternalIndexable`
 
 ---
 
@@ -2246,3 +2247,88 @@ tag `v0.9.4` 已推送到 gitcode 与 GitHub 镜像。
   是另一条路。thunk 形态够用，且不需要动核心语义。
 - **没让工具绑定返回 `{:ok #f}`**：那会把「错误是值」反转成「错误是数据」，
   所有工具绑定的返回形状都要跟着变，且有退化回「静默失败」的风险。
+
+---
+
+## M40: 循环形式 `while` / `dotimes` + 高阶函数支持 `LispExternalIndexable` ✅
+
+> 设计：[`docs/plans/2026-12-01-loop-forms-design.md`](docs/plans/2026-12-01-loop-forms-design.md)
+> 触发点：下游发现 xisp 没有命令式循环 —— `do` 只是 `begin` 的别名。
+
+### 缺口有多硬（实测）
+
+| 手段 | 能力 |
+|---|---|
+| `do` | **是 `begin` 的别名**，顺序执行，不循环 |
+| `map` / `filter` / `reduce` / `for-each` | 必须有集合 |
+| 递归 | **400 层即 `Maximum stack depth exceeded (limit: 1000)`** |
+
+`setMaxStackDepth` 默认 1000，但每层递归消耗 2 个单位（`applyFunction` + `if`），
+实际上限约 500。xisp **没有尾调用优化**，所以递归做不了实用循环。
+
+### 为什么必须是求值器形式
+
+做成宏 `(defmacro while (cond . body) \`(begin (define (f) (if ,cond (begin ,@body (f)))) (f)))`
+展开后**仍是递归**，同样 400 层爆栈 —— 宏只改语法形态，改不了求值模型。
+
+所以由仓颉侧的 `while` 循环驱动，每轮 `eval` 返回后栈就释放。已有先例是 `for-each`。
+
+### 契约
+
+```lisp
+(while cond body...)          ; 返回 nil
+(dotimes (i n) body...)       ; i 取 0..n-1，绑在子环境，返回 nil
+```
+
+- 条件/body 出错**即中止并返回该错误**（不当假值继续）
+- 每轮查 `isInterrupted()` —— 死循环能被沙箱超时与宿主取消打断
+- `dotimes` 的计数变量**不泄漏**到外层；`set!` 改它**不改变总轮数**（每轮重绑）
+- 计数变量用 `defineSilent` 绑定：`define` 会递增全局 `defineVersion`，
+  十万次循环就是十万次无谓的缓存失效
+
+### 三后端
+
+BC 编译器对此类形式有「`false` = 回退 AST」的机制，加 `case "while" | "dotimes" => false`。
+循环体每轮走 AST 是可接受代价（正确性优先）；若将来成为热点再考虑给 VM 加跳转指令。
+
+### 顺带修：高阶函数对 `External` 静默跳过
+
+`map` / `filter` / `reduce` / `for-each` 只认 `Cons` 链，把 ndarray 传进去时
+`while (let Cons(c) <- item)` 一次都不进 —— **静默什么都不做**：
+
+| 表达式 | 修之前 | 修之后 |
+|---|---|---|
+| `(length arr)` | 3 | 3（本来就好） |
+| `(for-each f arr)` | 一次不执行 | 遍历全部 |
+| `(map f arr)` | `nil` | 等长列表 |
+| `(for-each f 42)` | `nil`（静默） | `TypeError` |
+
+`NDArray` 一直实现了 `LispExternalIndexable`，缺的只是适配。新增 `iterableAsList`
+按 `0..length-1` 摊平；**非集合输入改为报错**，消灭「静默跳过」。
+
+### 测试
+
+- `xisp_tests/src/loop_forms_test.cj`：12 条（十万次不爆栈 / 作用域 / set! 不改轮数 /
+  形态错误 / 条件与 body 错误传播 / **死循环可中断** / 三后端）
+- `xisp_tests/src/higher_order_iterable_test.cj`：7 条（用最小自定义 `External` 验协议通路）
+- `xisp-sci` 侧另有 ndarray 端到端用例（等 0.9.5 发版后启用）
+
+全量 **697 个用例通过**。
+
+### 踩到的坑
+
+`testInfiniteLoopInterruptible` 第一版用 `setTimeout` 触发中断，结果**测试挂死**：
+`setTimeout` 的字段只在沙箱路径（求值放进 `Future` 再 `get(duration)`）里被消费，
+直接 `evalExpr` 时没有代码去读它。改用 `setInterruptChecker` 才真正生效。
+
+顺带印证一条教训：那次改测试用脚本 `replace` 时**静默没匹配上**（前一版有个多余括号
+被 sed 修过），于是跑了还是旧代码 —— 改了要 `grep` 验证。
+
+### 没做什么
+
+- **TCO**：与详细错误栈矛盾（尾调用不留帧，长循环里出错看不到调用链），
+  且要改三后端，收益重叠。设计文档 §4 有完整权衡，单独评估
+- **`break` / `continue`**：条件能表达退出，`if` 能跳过剩余 body；
+  真加要引入非局部跳转，与「错误即值 + 短路」是两套机制，复杂度不值
+- **`loop` 这个名字**：Common Lisp 里是宏语言、Scheme 里是依赖 TCO 的命名 let，
+  都会误导。`options.cj` 里预留的 `("循环", "loop")` 别名应改指向 `while`

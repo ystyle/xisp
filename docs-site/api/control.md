@@ -1,12 +1,13 @@
 # 流程控制
 
-本页覆盖条件分支、变量修改宏、元编程与输出/错误函数，共 26 个符号。
+本页覆盖条件分支、循环、变量修改宏、元编程与输出/错误函数，共 28 个符号。
 
 ::: tip 宏、特殊形式与普通函数
 - **宏**（编译期展开）：`when` `unless` `incf` `decf` `swap` `negate` `push` `pop` `do` `defun`
   `condb` `if-let` `when-let*` `let*` `and` `or`
 - **特殊形式**（求值器直接处理）：`macroexpand` `macroexpand-all`
 - **②类符号**（求值器分派，但另有一等值）：`eval`
+- **③类符号**（求值器分派，无环境绑定）：`while` `dotimes` `macroexpand` `macroexpand-all`
 - **普通函数**：`print` `println` `princ` `display` `newline` `error` `raise` `assert` `attempt` `attempt-or` `gensym`
 
 用 `type-of` 可以区分宏与过程：宏返回 `"macro"`，过程返回 `"procedure"`。
@@ -108,6 +109,80 @@
 ```
 
 ---
+
+## 循环
+
+xisp **没有尾调用优化**，递归上限约 500 层（`setMaxStackDepth` 默认 1000，
+但每层递归消耗 2 个深度单位）。所以循环要靠 `while` / `dotimes` 这两个
+**求值器形式** —— 它们由仓颉侧的循环驱动，跑十万次也不会爆栈。
+
+::: warning `do` 不是循环
+`do` 是 `begin` 的别名，只做顺序执行：
+
+```lisp
+(do (println "a") (println "b"))   ; 依次打印，不是循环
+```
+:::
+
+### `while` - 条件循环
+
+签名：`(while 条件 表达式...)`
+
+每轮先求值条件，为真则执行 body（多表达式按顺序）。条件首次即假时 body 一次都不执行。
+返回 `nil`。
+
+```lisp
+(define i 0)
+(define sum 0)
+(while (< i 5)
+  (set! sum (+ sum i))
+  (set! i (+ i 1)))
+; => nil，sum = 10，i = 5
+```
+
+**条件或 body 里出错即中止**并返回该错误（不会被当成假值继续）。
+
+**死循环可以被中断**：每轮都查中断检查点，沙箱超时与宿主取消都能停下来。
+
+### `dotimes` - 计数循环
+
+签名：`(dotimes (变量 次数) 表达式...)`
+
+`变量` 从 `0` 到 `次数 − 1`，共执行 `次数` 轮。返回 `nil`。
+
+```lisp
+(dotimes (i 3) (println i))   ; 打印 0 1 2
+
+(define s 0)
+(dotimes (i 100000) (set! s (+ s i)))   ; 十万次，不爆栈
+; s = 4999950000
+```
+
+`变量` 绑在**循环内部的子环境**里：body 内可读，**循环外不可见** ——
+不污染外层命名空间，这是它比手写 `while` 省事的地方。
+
+```lisp
+(dotimes (i 2) i)
+i    ; => [UnboundVariable] Undefined variable: 'i'
+```
+
+`set!` 改计数变量**不会改变总轮数**（每轮重新绑定）：
+`(dotimes (i 3) (set! i 100))` 仍然只跑 3 轮。
+
+`次数` 为 0 或负数时一次都不执行。
+
+### 用什么做批量数据计算
+
+`while` / `dotimes` 的定位是**控制流**，不是批量数值计算：循环体每轮走 AST 解释，
+拿它做百万元素求和会比内置的数组函数慢几个数量级。
+
+| 想做的事 | 该用 |
+|---|---|
+| 遍历一列数据做变换 | `map` / `filter` / `reduce`（也能直接吃 ndarray） |
+| 累加 / 累乘 / 极值 | `sum` `product` `max` `min`，或 `xisp-sci` 的 `cangjie::cumsum` |
+| 「重复直到某个条件」/ 带状态的重试 | `while` / `dotimes` |
+
+````
 
 ## 变量修改宏
 

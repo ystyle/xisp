@@ -8,6 +8,37 @@ import std.collection.HashMap
  * 高阶函数扩展
  * 包含 apply, thread-first, map, filter, reduce
  */
+/**
+ * 把「可迭代值」规整成 Cons 链
+ *
+ * - `Cons` / `Nil`：原样返回
+ * - `External` 且实现 `LispExternalIndexable`：按 `0..length-1` 摊平成 Cons 链
+ * - 其它：返回 `None`，调用方应报 `TypeError`
+ *
+ * 为什么需要它：`map` / `filter` / `reduce` / `for-each` 原本只看 `Cons` 链，
+ * 于是把 ndarray（`xisp_array` 的外部值）传进来时**静默什么都不做** ——
+ * 这正是 `apply_function.cj` 注释里批评过的「静默跳过」模式。
+ * `NDArray` 早就实现了 `LispExternalIndexable`，缺的只是这一步适配。
+ */
+func iterableAsList(v: LispValue): Option<LispValue> {
+    match (v) {
+        case Nil => Some(Nil)
+        case Cons(_) => Some(v)
+        case External(e) => match (e) {
+            case idx: LispExternalIndexable =>
+                var lst: LispValue = Nil
+                var i = idx.length() - 1
+                while (i >= 0) {
+                    lst = consValue(idx.at(i), lst)
+                    i--
+                }
+                Some(lst)
+            case _ => None
+        }
+        case _ => None
+    }
+}
+
 extend Evaluator {
     /**
      * 特殊形式：eval
@@ -150,7 +181,13 @@ extend Evaluator {
             }
 
             var result = ArrayList<LispValue>()
-            var current: LispValue = lst
+            // 把 ndarray 这类外部可索引值摊平成链；不可迭代则报错（不再静默）
+            let lstCoerced = match (iterableAsList(lst)) {
+                case Some(v) => v
+                case None => return LispValue.Error(XispError(ErrorType.TypeError,
+                    "需要一个列表或可索引的外部值，得到 " + lst.toString()))
+            }
+            var current: LispValue = lstCoerced
 
             while (!current.isNil()) {
                 // 中断检查点（3/4）：高阶函数的迭代体每轮检查一次，
@@ -202,7 +239,13 @@ extend Evaluator {
             }
 
             var result = ArrayList<LispValue>()
-            var current: LispValue = lst
+            // 把 ndarray 这类外部可索引值摊平成链；不可迭代则报错（不再静默）
+            let lstCoerced = match (iterableAsList(lst)) {
+                case Some(v) => v
+                case None => return LispValue.Error(XispError(ErrorType.TypeError,
+                    "需要一个列表或可索引的外部值，得到 " + lst.toString()))
+            }
+            var current: LispValue = lstCoerced
 
             while (!current.isNil()) {
                 // 中断检查点（3/4）：同 map，filter 的迭代体也要能停下。
@@ -272,7 +315,13 @@ extend Evaluator {
                 Nil
             }
 
-            var current: LispValue = lst
+            // 把 ndarray 这类外部可索引值摊平成链；不可迭代则报错（不再静默）
+            let lstCoerced = match (iterableAsList(lst)) {
+                case Some(v) => v
+                case None => return LispValue.Error(XispError(ErrorType.TypeError,
+                    "需要一个列表或可索引的外部值，得到 " + lst.toString()))
+            }
+            var current: LispValue = lstCoerced
 
             while (!current.isNil()) {
                 // 中断检查点（3/4）：同 map，reduce 的迭代体也要能停下。

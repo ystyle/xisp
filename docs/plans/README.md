@@ -17,6 +17,7 @@
 | [2026-11-17-net-design.md](2026-11-17-net-design.md) | HTTP 客户端 | 模块 `ystyle::xisp_net`（0.7.0 起，需 stdx） |
 | [2026-11-17-httpd-design.md](2026-11-17-httpd-design.md) | HTTP 服务端 | 模块 `ystyle::xisp_httpd`（0.8.0 起，基于 tachyon，零 stdx） |
 | [2026-10-11-capability-domains-design.md](2026-10-11-capability-domains-design.md) | 能力域分层与扩展接缝 | 核心（0.6.0 起）：`LispCapability` / `External` + 5 个能力接口 |
+| [2026-12-01-loop-forms-design.md](2026-12-01-loop-forms-design.md) | 循环形式 `while` / `dotimes` + 高阶函数支持 `LispExternalIndexable` | 求值器特殊形式（③类）；**TCO 明确不做**（§4） |
 | [2026-09-27-workspace-modularization.md](2026-09-27-workspace-modularization.md) | 工作区化（模块划分 / lockstep / 制品范围） | 10 个 cjpm 成员（0.5.0 起） |
 | [2026-08-25-jit-engineering.md](2026-08-25-jit-engineering.md) | JIT 正式工程（字节码 → 机器码） | `xisp_bc/src/jit_*.cj`；fib 基准 AST 21779ms / BC 3785ms / **JIT 40ms** |
 | [2026-08-02-perf-detail-design.md](2026-08-02-perf-detail-design.md) | 求值器细节优化（match / 别名 / 守卫） | 核心求值器 |
@@ -34,6 +35,7 @@
 | 文档 | 内容 | 卡在哪 |
 |---|---|---|
 | [2026-08-25-bytecode-fw-design.md](2026-08-25-bytecode-fw-design.md) | Bytecode-Kit：把字节码基座拆出来，让别的语言也能复用 | **方案 A 已定**（拆 `bytecode_kit`），方案 B / C 不做。未开工 |
+
 
 ---
 
