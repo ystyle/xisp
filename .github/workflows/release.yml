@@ -113,6 +113,16 @@ jobs:
           if [ -d "$base/stdx" ]; then stdx_path="$base/stdx"; else stdx_path="$base"; fi
           echo "CANGJIE_STDX_PATH=$stdx_path" >> "$GITHUB_ENV"
 
+      # macOS runner 上没有可用的 TLS 根证书链，`cjpm` 拉索引时会崩在
+      # stdx.net.tls 的 `TlsContext.createContext` 上（SIGABRT，栈里全是 cjpm 内部帧）——
+      # 不是我们的代码，也不是依赖解析逻辑的问题，纯粹是缺 openssl。
+      # 首次跑 workflow 时正是栽在这里：Linux 成功、macOS `Abort trap: 6`。
+      - name: Install openssl (cjpm 拉索引需要)
+        run: |
+          brew install openssl@3
+          echo "DYLD_LIBRARY_PATH=$(brew --prefix openssl@3)/lib" >> "$GITHUB_ENV"
+          echo "LIBRARY_PATH=$(brew --prefix openssl@3)/lib" >> "$GITHUB_ENV"
+
       - name: Build CLI
         env:
           TAG: ${{ inputs.tag || github.ref_name }}
