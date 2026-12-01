@@ -113,15 +113,26 @@ jobs:
           if [ -d "$base/stdx" ]; then stdx_path="$base/stdx"; else stdx_path="$base"; fi
           echo "CANGJIE_STDX_PATH=$stdx_path" >> "$GITHUB_ENV"
 
-      # macOS runner 上没有可用的 TLS 根证书链，`cjpm` 拉索引时会崩在
-      # stdx.net.tls 的 `TlsContext.createContext` 上（SIGABRT，栈里全是 cjpm 内部帧）——
-      # 不是我们的代码，也不是依赖解析逻辑的问题，纯粹是缺 openssl。
-      # 首次跑 workflow 时正是栽在这里：Linux 成功、macOS `Abort trap: 6`。
-      - name: Install openssl (cjpm 拉索引需要)
+      # cjpm 访问 https 中心仓时要 **dlopen libcrypto**，macOS runner 上找不到就直接
+      # SIGABRT（栈里全是 cjpm 自己的帧，看起来像依赖解析崩了）。
+      #
+      # 首次跑本 workflow 时正是栽在这里：Linux 成功、macOS `Abort trap: 6`。
+      #
+      # 两个环境变量缺一不可：
+      # - `DYLD_LIBRARY_PATH` 管**运行期 dlopen**（只管这个不够之外的场景）
+      # - `LIBRARY_PATH` 管链接期
+      # 只设后者时现象依旧 —— 崩溃点在运行期的 createContext。
+      - name: Install openssl (cjpm 拉索引需要 dlopen libcrypto)
         run: |
-          brew install openssl@3
-          echo "DYLD_LIBRARY_PATH=$(brew --prefix openssl@3)/lib" >> "$GITHUB_ENV"
-          echo "LIBRARY_PATH=$(brew --prefix openssl@3)/lib" >> "$GITHUB_ENV"
+          brew install openssl@3 || brew reinstall openssl@3
+          OSSL="$(brew --prefix openssl@3)"
+          echo "OpenSSL: $OSSL"
+          ls -1 "$OSSL/lib" | grep -E '^libcrypto' || true
+          test -f "$OSSL/lib/libcrypto.dylib"
+          test -f "$OSSL/lib/libcrypto.3.dylib"
+          echo "DYLD_LIBRARY_PATH=$OSSL/lib:$DYLD_LIBRARY_PATH" >> "$GITHUB_ENV"
+          echo "LIBRARY_PATH=$OSSL/lib" >> "$GITHUB_ENV"
+          echo "PKG_CONFIG_PATH=$OSSL/lib/pkgconfig" >> "$GITHUB_ENV"
 
       - name: Build CLI
         env:
