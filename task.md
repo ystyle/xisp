@@ -35,6 +35,7 @@
 - ✅ M33: 发版 0.8.0（HTTP 服务端 + JSON 序列化）
 - ✅ M39: 错误恢复（`attempt` / `attempt-or`）+ 补齐 core 域 `ctx.invoke` 的 provider
 - ✅ M40: 循环形式 `while` / `dotimes` + 高阶函数支持 `LispExternalIndexable`
+- ✅ M41: 发版 0.9.5 + GitHub Release 工作流（分发 CLI 二进制）
 
 ---
 
@@ -2332,3 +2333,70 @@ BC 编译器对此类形式有「`false` = 回退 AST」的机制，加 `case "w
   真加要引入非局部跳转，与「错误即值 + 短路」是两套机制，复杂度不值
 - **`loop` 这个名字**：Common Lisp 里是宏语言、Scheme 里是依赖 TCO 的命名 let，
   都会误导。`options.cj` 里预留的 `("循环", "loop")` 别名应改指向 `while`
+
+---
+
+## M41: 发版 0.9.5 + GitHub Release 工作流 ✅
+
+### 发版
+
+8 个成员 lockstep 0.9.4 → 0.9.5（依赖版本 11 处），tag `v0.9.5`。
+
+流程：私有仓预演（`cjpm ws publish`，8/8 通过）→ 解包验制品（含 `loop_forms.cj` /
+`control.cj`，别名已是 `循环 → while`）→ 切官方仓逐个成员手工发（8/8 成功，
+**没有出现 429**）→ 打 tag → 推 atomgit + GitHub。
+
+### GitHub Release：不装工具链也能用
+
+用户下载一个 zip 解压就能跑，不用装仓颉。`on: push tags ['v*']` + `workflow_dispatch`。
+
+设计要点：
+
+| 决定 | 原因 |
+|---|---|
+| **只构建 CLI**（`cjpm build -m cli`） | `cli` 只依赖 `xisp`/`xisp_repl`/`xisp_bc`，**不碰 stdx**；而 `xisp_net` 依赖 stdx。全量构建会让分发产物变成「需要装 stdx 才能编」的东西，用户只需要一个静态链接的二进制（`cli/cjpm.toml` 已有 `--static`） |
+| 产物改名 `xisp` | 原名 `ystyle::xisp_cli` 带命名空间前缀，不适合直接敲 |
+| 资产双份：`xisp_<tag>_<平台>.zip` + 固定名 `xisp_<平台>.zip` | `releases/latest/download/<名>` **只认资产名**，带版本号的会随版本失效 |
+| 自检跑一段 Lisp | `--version` 这个选项**不存在**（传了只会打 banner 然后继续），那种自检等于没做 |
+| 不做 Windows | 交叉编译到 mingw 需要 Windows 版 stdx，而 CLI 不用 stdx —— 为一个不参与构建的依赖准备整套工具链不划算 |
+
+### 首次运行踩的坑：macOS 的 openssl
+
+`build-linux` 成功，`build-macos` 失败：
+
+```
+Abort trap: 6
+#2  stdx.net.tls::TlsContext.createContext
+#13 cjpm::implement::Depot.updateIndexWithOutput
+cjpm build -m cli   ← exit 134
+```
+
+栈里全是 **cjpm 自己的帧**。根因：cjpm 访问 https 中心仓要 **dlopen libcrypto**，
+macOS runner 上找不到就 SIGABRT。不是我们的代码。
+
+修法（照 `atelier` 的成熟写法）：`brew install openssl@3` + 同时设
+`DYLD_LIBRARY_PATH`（运行期 dlopen 用）与 `LIBRARY_PATH`（链接期用）——
+只设后者现象依旧。另加 `libcrypto.dylib` / `libcrypto.3.dylib` 的存在性断言，
+下次失败时直接指向 openssl 而不是从一屏栈帧里反推。
+
+### 端到端验证
+
+下载 `xisp_linux_amd64.zip` 解压后直接跑：
+
+```lisp
+(+ 1 2)                                   ; → 3
+(define s 0) (dotimes (i 10) (set! s (+ s i)))  s    ; → 45
+(attempt (lambda () (undefined-fn)))      ; → {ok false kind "UndefinedFunction" ...}
+```
+
+三块新能力在分发出去的二进制里都可用。
+
+### 顺带修：中文关键字悬空别名
+
+`("循环", "loop")` 指向从未实现的 `loop`，`("递归", "recur")` 同样悬空。
+用了会报 `Undefined function: 'loop'` —— **报的是英文名**，中文写作者无从下手。
+
+改为 `循环 → while`、`重复 → dotimes`，删掉 `递归`。
+新增 `keyword_alias_test.cj`：遍历别名表用**真实代码**试探每个中文关键字 ——
+判据不能是对符号求值（`define`/`if`/`while` 是特殊形式，本就不在环境里，
+取作值必然报错，那是正常行为）。
