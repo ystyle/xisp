@@ -66,10 +66,13 @@ public func withChineseKeywords(): InterpreterOption {
         ("让", "let"),
         ("打印", "println"),
         ("显示", "print"),
-        ("当", "when"),         // 未来功能
-        ("除非", "unless"),     // 未来功能
-        ("循环", "loop"),       // 未来功能
-        ("递归", "recur")       // 未来功能
+        ("当", "when"),
+        ("除非", "unless"),
+        // `循环` 曾指向 `loop` —— 而 `loop` 从未实现过（悬空别名：写了中文关键字，
+        // 求值时报 UnboundVariable，且报的是 `loop`，让人以为是英文名的问题）。
+        // 0.9.5 起命令式循环的正式名字是 `while`。
+        ("循环", "while"),
+        ("重复", "dotimes")
     ])
 }
 

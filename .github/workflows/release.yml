@@ -1,0 +1,145 @@
+name: Build and Release
+
+# 推 tag 即发版：工作流自己建 Release（挂各平台二进制），不需要先手动建。
+# 重跑某个已发布 tag 的构建用 workflow_dispatch。
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '已存在的 tag（重跑构建用，如 v0.9.5）'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  prepare:
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Ensure release exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1 \
+            || gh release create "$TAG" --repo "${{ github.repository }}" \
+                 --title "$TAG" --generate-notes --verify-tag
+
+  # 只构建 CLI（`cjpm build -m cli`），不是整个 workspace。
+  #
+  # 理由：`cli` 成员只依赖 `xisp` / `xisp_repl` / `xisp_bc`，**不碰 stdx**；
+  # 而 workspace 里的 `xisp_net` 依赖 stdx。全量构建会把分发产物变成一个
+  # 需要装 stdx 才能编的东西，而用户下载的只需要一个静态链接的二进制。
+  # `cli/cjpm.toml` 里已经配了 `--static`，产物自包含（约 7.5 MB）。
+  build-linux:
+    needs: prepare
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+
+      - uses: Zxilly/setup-cangjie@v3
+        with:
+          channel: sts
+          version: 1.2.0
+          components: stdx
+
+      # 与 ci.yml 同样的映射：setup-cangjie 导出 CANGJIE_STDX_PATH_STATIC，
+      # 而 bin-dependencies 按 cjvs 约定写 ${CANGJIE_STDX_PATH}。
+      - name: Setup stdx env
+        run: |
+          base="${CANGJIE_STDX_PATH_STATIC:-${CANGJIE_STDX_PATH:-}}"
+          if [ -z "$base" ]; then
+            echo "::error::找不到 stdx 路径（CANGJIE_STDX_PATH_STATIC 与 CANGJIE_STDX_PATH 都为空）。"
+            exit 1
+          fi
+          if [ -d "$base/stdx" ]; then stdx_path="$base/stdx"; else stdx_path="$base"; fi
+          echo "CANGJIE_STDX_PATH=$stdx_path" >> "$GITHUB_ENV"
+
+      - name: Build CLI
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          cjpm build -m cli
+          # 可执行文件带命名空间前缀；分发时改成人人都能敲的 `xisp`
+          BIN="target/release/bin/ystyle::xisp_cli"
+          test -f "$BIN" || { echo "::error::没找到 $BIN"; ls -la target/release/bin/ | head -20; exit 1; }
+          mkdir -p dist
+          cp "$BIN" dist/xisp
+          chmod +x dist/xisp
+          # 端到端自检：**真的跑一段 Lisp**。
+          # 不用 `--version` —— CLI 没有这个选项（传了只会打 banner 然后继续），
+          # 那种自检等于没做。跑脚本才能证明静态链接的解释器是活的。
+          printf '(println "selftest-ok")\n' > /tmp/selftest.lisp
+          ./dist/xisp /tmp/selftest.lisp | tee /tmp/selftest.out
+          grep -q "selftest-ok" /tmp/selftest.out \
+            || { echo "::error::CLI 自检失败：跑不出脚本输出"; exit 1; }
+          zip -j "dist/xisp_${TAG}_linux_amd64.zip" dist/xisp
+          # 固定名副本：releases/latest/download/<资产名> 只认资产名，带版本号会随版本失效
+          cp "dist/xisp_${TAG}_linux_amd64.zip" dist/xisp_linux_amd64.zip
+          rm -f dist/xisp
+
+      - name: Upload release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: gh release upload "$TAG" dist/* --repo "${{ github.repository }}" --clobber
+
+  build-macos:
+    needs: prepare
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+
+      - uses: Zxilly/setup-cangjie@v3
+        with:
+          channel: sts
+          version: 1.2.0
+          components: stdx
+
+      - name: Setup stdx env
+        run: |
+          base="${CANGJIE_STDX_PATH_STATIC:-${CANGJIE_STDX_PATH:-}}"
+          if [ -z "$base" ]; then
+            echo "::error::找不到 stdx 路径"
+            exit 1
+          fi
+          if [ -d "$base/stdx" ]; then stdx_path="$base/stdx"; else stdx_path="$base"; fi
+          echo "CANGJIE_STDX_PATH=$stdx_path" >> "$GITHUB_ENV"
+
+      - name: Build CLI
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          cjpm build -m cli
+          BIN="target/release/bin/ystyle::xisp_cli"
+          test -f "$BIN" || { echo "::error::没找到 $BIN"; ls -la target/release/bin/ | head -20; exit 1; }
+          mkdir -p dist
+          cp "$BIN" dist/xisp
+          chmod +x dist/xisp
+          printf '(println "selftest-ok")\n' > /tmp/selftest.lisp
+          ./dist/xisp /tmp/selftest.lisp | tee /tmp/selftest.out
+          grep -q "selftest-ok" /tmp/selftest.out \
+            || { echo "::error::CLI 自检失败：跑不出脚本输出"; exit 1; }
+          zip -j "dist/xisp_${TAG}_macos_aarch64.zip" dist/xisp
+          cp "dist/xisp_${TAG}_macos_aarch64.zip" dist/xisp_macos_aarch64.zip
+          rm -f dist/xisp
+
+      - name: Upload release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: gh release upload "$TAG" dist/* --repo "${{ github.repository }}" --clobber
+
+  # Windows 暂不提供。
+  #
+  # 交叉编译到 mingw 需要 Windows 版 stdx（`xisp_net` 的依赖），而分发出去的
+  # CLI 本身并不用 stdx —— 为一个不参与构建的依赖准备整套 Windows 工具链，
+  # 换来的用户群与维护成本不成正比。真有人需要时再加，那时也要一并验证
+  # `--static` 在 mingw 下的行为。
