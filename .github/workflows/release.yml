@@ -193,7 +193,10 @@ jobs:
         env:
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          cjpm build -m cli --target x86_64-w64-mingw32 --target-dir target-win
+          # 用整仓构建，不要 `-m cli`：单成员构建会把 workspace 内依赖当**注册表版本**
+          # 解析，而发版前该版本还不存在（实测报 no available version for module
+          # 'ystyle::xisp' by require '<新版本>'）。整仓构建走本地成员，不受影响。
+          cjpm build --target x86_64-w64-mingw32 --target-dir target-win
 
           # 交叉产物带 `::`（Linux 上合法、Windows 上非法），分发前改成 xisp.exe
           BIN="target-win/x86_64-w64-mingw32/release/bin/ystyle::xisp_cli.exe"
