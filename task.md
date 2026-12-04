@@ -36,6 +36,8 @@
 - ✅ M39: 错误恢复（`attempt` / `attempt-or`）+ 补齐 core 域 `ctx.invoke` 的 provider
 - ✅ M40: 循环形式 `while` / `dotimes` + 高阶函数支持 `LispExternalIndexable`
 - ✅ M41: 发版 0.9.5 + GitHub Release 工作流（分发 CLI 二进制）
+- ✅ M42: Windows 构建链路（交叉编译脚本 + 三平台 CI + 文档）
+- ✅ M43: Windows 输入编码修复（GBK 输入不再崩 REPL）
 
 ---
 
@@ -2400,3 +2402,67 @@ macOS runner 上找不到就 SIGABRT。不是我们的代码。
 新增 `keyword_alias_test.cj`：遍历别名表用**真实代码**试探每个中文关键字 ——
 判据不能是对符号求值（`define`/`if`/`while` 是特殊形式，本就不在环境里，
 取作值必然报错，那是正常行为）。
+
+## M42: Windows 构建链路（交叉编译脚本 + 三平台 CI + 文档）✅
+
+**背景**：Windows 上无法原生 `cjpm build` 本仓——带 `organization` 的模块，可执行产物名是
+`<org>::<module>[.<pkg>].exe`，而 Windows 文件名不允许 `:`，链接期必然
+`ld.lld: cannot open output file ...: Invalid argument`。同一次构建里 `.cjo` / `.a` / 目录名
+却是 `@org` 后缀（与《cjpm 手册》§organization 一致），只有 exe 这条漏了。
+
+实测条件矩阵（Windows 10 + 官方 cjpm 1.2.1；`.cjo` 正常写出）：
+
+| 条件 | 产物名 | 结果 |
+|---|---|---|
+| workspace 根编译，模块单可执行包（`cli`） | `ystyle::xisp_cli.exe` | ❌ |
+| 脱离 workspace 编译，模块单可执行包 | `main.exe` | ✅ |
+| 脱离 workspace 编译，模块多可执行包（`xisp_examples`） | `ystyle::xisp_examples.xxx.exe` | ❌ |
+
+即真正的豁免条件是 `exe.size <= 1 && !inWorkspace`（`build_parallel.cj`），所以「写成 `cd cli`
+就行」只在「只想要一个能跑的 CLI、且接受依赖来自中心仓已发布版本」时成立。
+
+**上游**：已提 [Cangjie/UsersForum#3617](https://atomgit.com/Cangjie/UsersForum/issues/3617)
+（最小复现 + 条件矩阵 + 20 行已验证补丁）；等口径。
+
+**落地的东西**：
+
+1. `scripts/build-windows-from-linux.sh`：在 Linux/WSL 上交叉编译（`--target x86_64-w64-mingw32`）。
+   自动下载 Windows 版 stdx（cjvs 只装本机平台的）、构建前清空 `bin`（否则上次 `--all` 的
+   产物会被一起重命名进去）、把 `::` 名字换成 `xisp.exe` / `<pkg>.<name>@ystyle.exe`、
+   自检「PE32+ 且不依赖仓颉/stdx DLL」。实测产物在 Windows 10 上跑 Lisp 脚本输出正常。
+2. `.github/workflows/release.yml` 新增 `build-windows`：三平台齐了；Windows 那份在 ubuntu 上
+   交叉编译、自检导入表后上传 `xisp_windows_amd64.zip`（另有固定名副本）。
+3. `.github/workflows/ci.yml` 新增 `windows-cross` 冒烟：这条路径只在发版时才用到，
+   坏了就是一个版本缺 Windows 资产，前置到 CI 才看得见。
+4. 文档：`docs/windows-build.md`（四条路径 + 条件矩阵 + 「库用户不受影响」的证据）、
+   `docs-site/guide/08-windows.md`（用户向）、README 构建段加 Windows 指引。
+
+**库用户不受影响**：依赖走 `.cjo` / `.a`（本来就是 `@org` 后缀），不经过 exe 那条命名分支；
+实测 Windows 上以中心仓依赖构建、运行正常（`atelier` 亦同）。
+
+## M43: Windows 输入编码修复（GBK 输入不再崩 REPL）✅
+
+**现象**：Windows 上在 REPL 里敲中文，进程直接退出（`exit=1`），栈在
+`ConsoleReader.readUntil → readln → Repl.run`：
+
+```text
+IllegalArgumentException: Invalid unicode scalar value.
+```
+
+**根因**：Windows 控制台 / 管道给的是**系统代码页**字节（简中机器 GBK/936），而
+`getStdIn().readln()` 按 UTF-8 解码（文档写「不会抛异常」，1.2.0 实现其实会抛，
+抛点在 `ConsoleReader.readUntil`）。所以先前的「读出来后 normalize」方案根本轮不到执行。
+
+**修法**（`terminal/src/input_decode.cj`）：
+
+- `readLineStdin()`：用 `ConsoleReader.read(Array<Byte>)`（不解码、安全）按字节读到换行，
+  再自己解码。EOF 且无内容返回 `None`。
+- `decodeStdinBytes()`：先严格 UTF-8（合法就原样返回，Linux/macOS 零成本）；
+  不合法时 Windows 走 `MultiByteToWideChar(CP_ACP) → WideCharToMultiByte(CP_UTF8)`
+  还原中文，其它平台用 `?` 兜底（只保证不崩）。
+- REPL（`repl/src/repl.cj`）改用 `readLineStdin()`，不再用 `readln()`。
+
+实测（Windows 10 + 交叉编译产物）：GBK 输入 `(println "中文输入测试")` 输出正确、`exit=0`；
+UTF-8 输入行为不变；Linux 上 UTF-8 管道输入照常。
+
+用例：`InputDecodeTest.*` 5 个（ASCII / UTF-8 原样、GBK 字节不抛、截断 UTF-8 不抛、空行）。

@@ -6,3 +6,10 @@
   override-compile-option = ""
   link-option = ""
   target-dir = ""
+
+# Windows：TLS 走系统证书存储（CertOpenSystemStoreA 等），链接期需要 crypt32。
+# 两条都要写 —— link-option 只传本仓自己的成员产物，override-compile-option 才覆盖
+# 所有模块所有包（含测试可执行产物与依赖包自带的 example）。
+[target.x86_64-w64-mingw32]
+  override-compile-option = "-lcrypt32"
+  link-option = "-lcrypt32"

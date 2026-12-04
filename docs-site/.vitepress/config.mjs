@@ -32,6 +32,7 @@ export default defineConfig({
             { text: '模块系统', link: '/guide/05-modules' },
             { text: 'Unicode 支持', link: '/guide/06-unicode' },
             { text: 'REPL 指南', link: '/guide/07-repl' },
+            { text: 'Windows 使用与构建', link: '/guide/08-windows' },
           ],
         },
       ],

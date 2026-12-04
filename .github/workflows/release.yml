@@ -158,9 +158,75 @@ jobs:
           TAG: ${{ inputs.tag || github.ref_name }}
         run: gh release upload "$TAG" dist/* --repo "${{ github.repository }}" --clobber
 
-  # Windows 暂不提供。
+  # Windows 产物走**交叉编译**，不在 windows runner 上原生构建。
   #
-  # 交叉编译到 mingw 需要 Windows 版 stdx（`xisp_net` 的依赖），而分发出去的
-  # CLI 本身并不用 stdx —— 为一个不参与构建的依赖准备整套 Windows 工具链，
-  # 换来的用户群与维护成本不成正比。真有人需要时再加，那时也要一并验证
-  # `--static` 在 mingw 下的行为。
+  # 原因：cjpm 给可执行产物起名 `<org>::<module>[.<pkg>].exe`，而 Windows 文件名不允许
+  # `:`，原生构建必然 `ld.lld: cannot open output file ...: Invalid argument`
+  # （上游咨询 Cangjie/UsersForum#3617，条件矩阵与本仓实测见 docs/windows-build.md）。
+  # 在 Linux 上 `::` 是合法文件名，编完重命名即可；产物自包含（只导入系统 DLL）。
+  build-windows:
+    needs: prepare
+    runs-on: ubuntu-26.04
+    env:
+      # 必须是**目标平台**的 stdx：cjvs / setup-cangjie 装的都是本机（Linux）版，
+      # 交叉编译时拿它去链接会报一堆 undefined symbol，方向极难猜。
+      STDX_WIN_VERSION: '1.2.0.1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref_name }}
+
+      - uses: Zxilly/setup-cangjie@v3
+        with:
+          channel: sts
+          version: 1.2.0
+          components: stdx
+
+      - name: Fetch Windows stdx
+        run: |
+          url="https://atomgit.com/Cangjie/cangjie_stdx/releases/download/v${STDX_WIN_VERSION}/cangjie-stdx-windows-x64-${STDX_WIN_VERSION}.zip"
+          curl -fsSL --retry 3 -o /tmp/stdx-win.zip "$url"
+          mkdir -p /tmp/stdx-win && unzip -q -o /tmp/stdx-win.zip -d /tmp/stdx-win
+          echo "CANGJIE_STDX_PATH=/tmp/stdx-win/windows_x86_64_cjnative/static/stdx" >> "$GITHUB_ENV"
+
+      - name: Build CLI (cross-compile to mingw)
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          cjpm build -m cli --target x86_64-w64-mingw32 --target-dir target-win
+
+          # 交叉产物带 `::`（Linux 上合法、Windows 上非法），分发前改成 xisp.exe
+          BIN="target-win/x86_64-w64-mingw32/release/bin/ystyle::xisp_cli.exe"
+          test -f "$BIN" || { echo "::error::没找到 $BIN"; ls -la target-win/x86_64-w64-mingw32/release/bin/ 2>/dev/null | head -20; exit 1; }
+          mkdir -p dist
+          cp "$BIN" dist/xisp.exe
+
+          # 自检（这里跑不了 PE 文件，所以查两件能证明「用户拿到能跑」的事）：
+          #   1) 是 PE32+；2) 导入表里没有仓颉运行时 / stdx 的 DLL —— 有的话到用户机器上
+          #      就是「双击没反应」，而 CI 全绿，最难查。
+          file dist/xisp.exe
+          file dist/xisp.exe | grep -q 'PE32+' \
+            || { echo "::error::产物不是 PE32+"; exit 1; }
+          OBJDUMP="$(dirname "$(command -v cjc)")/../third_party/llvm/bin/llvm-objdump"
+          if [ -x "$OBJDUMP" ]; then
+            bad="$("$OBJDUMP" -p dist/xisp.exe | grep -E 'DLL Name.*(libcangjie|libstdx)' || true)"
+            if [ -n "$bad" ]; then
+              echo "::error::产物依赖仓颉/stdx DLL，用户机器上会缺库："
+              echo "$bad"
+              exit 1
+            fi
+            echo "自检：产物自包含（无仓颉/stdx DLL 依赖）"
+          else
+            echo "::warning::找不到 llvm-objdump，跳过导入表自检"
+          fi
+
+          zip -j "dist/xisp_${TAG}_windows_amd64.zip" dist/xisp.exe
+          # 固定名副本：releases/latest/download/<资产名> 只认资产名
+          cp "dist/xisp_${TAG}_windows_amd64.zip" dist/xisp_windows_amd64.zip
+          rm -f dist/xisp.exe
+
+      - name: Upload release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: gh release upload "$TAG" dist/* --repo "${{ github.repository }}" --clobber

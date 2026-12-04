@@ -73,3 +73,41 @@ jobs:
       # 进 CI 是防止它再次"看起来存在、其实没跑"。
       - name: Examples 三模式一致性
         run: bash lisp-tests/check-examples.sh
+
+  # Windows 产物是**交叉编译**出来的（原因与条件矩阵见 docs/windows-build.md：
+  # cjpm 给可执行产物起名带 `::`，Windows 文件名不允许，原生构建必挂）。
+  # 这里只做冒烟：能交叉编出 PE32+ 且不依赖仓颉/stdx DLL，防止这条路径悄悄坏掉
+  # —— 它只在发版时才被用到，坏了的代价是一个版本的 Windows 资产缺失。
+  windows-cross:
+    runs-on: ubuntu-26.04
+    env:
+      STDX_WIN_VERSION: '1.2.0.1'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: Zxilly/setup-cangjie@v3
+        with:
+          channel: sts
+          version: 1.2.0
+          components: stdx
+
+      - name: Fetch Windows stdx
+        run: |
+          url="https://atomgit.com/Cangjie/cangjie_stdx/releases/download/v${STDX_WIN_VERSION}/cangjie-stdx-windows-x64-${STDX_WIN_VERSION}.zip"
+          curl -fsSL --retry 3 -o /tmp/stdx-win.zip "$url"
+          mkdir -p /tmp/stdx-win && unzip -q -o /tmp/stdx-win.zip -d /tmp/stdx-win
+          echo "CANGJIE_STDX_PATH=/tmp/stdx-win/windows_x86_64_cjnative/static/stdx" >> "$GITHUB_ENV"
+
+      - name: Cross-compile CLI to Windows
+        run: |
+          cjpm build -m cli --target x86_64-w64-mingw32 --target-dir target-win
+          BIN="target-win/x86_64-w64-mingw32/release/bin/ystyle::xisp_cli.exe"
+          test -f "$BIN" || { echo "::error::没找到 $BIN"; ls -la target-win/x86_64-w64-mingw32/release/bin/ 2>/dev/null | head; exit 1; }
+          file "$BIN"
+          file "$BIN" | grep -q 'PE32+' || { echo "::error::产物不是 PE32+"; exit 1; }
+          OBJDUMP="$(dirname "$(command -v cjc)")/../third_party/llvm/bin/llvm-objdump"
+          if [ -x "$OBJDUMP" ]; then
+            bad="$("$OBJDUMP" -p "$BIN" | grep -E 'DLL Name.*(libcangjie|libstdx)' || true)"
+            test -z "$bad" || { echo "::error::产物依赖仓颉/stdx DLL：$bad"; exit 1; }
+          fi
+          echo "Windows 交叉编译冒烟通过"

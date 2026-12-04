@@ -1,5 +1,7 @@
 package ystyle::xisp_terminal
 
+import std.env.*
+
 @When[os == "Windows"]
 let STD_INPUT_HANDLE: UInt32 = 0xFFFFFFF6
 @When[os == "Windows"]
@@ -16,6 +18,9 @@ let ENABLE_VIRTUAL_TERMINAL_PROCESSING: UInt32 = 0x0004
 let ENABLE_PROCESSED_OUTPUT: UInt32 = 0x0001
 @When[os == "Windows"]
 let KEY_EVENT: UInt16 = 0x0001
+/// x64 上的 sizeof(INPUT_RECORD)：EventType(2) + 对齐(2) + 联合体(20)
+@When[os == "Windows"]
+let INPUT_RECORD_SIZE: Int64 = 24
 @When[os == "Windows"]
 let LEFT_CTRL: UInt32 = 0x0008
 @When[os == "Windows"]
@@ -83,94 +88,145 @@ public class PlatformTerminal <: Terminal {
     public func isRawModeEnabled(): Bool { this.rawMode }
 
     public func readKey(): ?KeyEvent {
-        let recBuf = unsafe { LibC.malloc<Byte>(count: 20) }
-        let numRead = unsafe { LibC.malloc<UInt32>(count: 1) }
-        while (true) {
-            if (unsafe { ReadConsoleInputW(this.stdinHandle, recBuf, 1, numRead) } == 0) {
-                unsafe { LibC.free(recBuf); LibC.free(numRead) }
-                return None
-            }
-            let num: UInt32 = unsafe { numRead.read() }
-            if (num == 0) {
-                unsafe { LibC.free(recBuf); LibC.free(numRead) }
-                return None
-            }
-            let b0: Byte = unsafe { (recBuf).read() }
-            let b1: Byte = unsafe { (recBuf + 1).read() }
-            let eventType = UInt16(b0) | (UInt16(b1) << 8)
-            if (eventType != KEY_EVENT) { continue }
-            let keyDown: Byte = unsafe { (recBuf + 4).read() }
-            if ((keyDown & 0x01) == 0) { continue }
-            let ch_l0: Byte = unsafe { (recBuf + 6).read() }
-            let ch_l1: Byte = unsafe { (recBuf + 7).read() }
-            let uChar = UInt16(ch_l0) | (UInt16(ch_l1) << 8)
-            let vk_l0: Byte = unsafe { (recBuf + 10).read() }
-            let vk_l1: Byte = unsafe { (recBuf + 11).read() }
-            let vkCode = UInt16(vk_l0) | (UInt16(vk_l1) << 8)
-            let ck0: UInt32 = UInt32(unsafe { (recBuf + 14).read() })
-            let ck1: UInt32 = UInt32(unsafe { (recBuf + 15).read() })
-            let ck2: UInt32 = UInt32(unsafe { (recBuf + 16).read() })
-            let ck3: UInt32 = UInt32(unsafe { (recBuf + 17).read() })
-            let ctrlState = ck0 | (ck1 << 8) | (ck2 << 16) | (ck3 << 24)
-            let mods = parseWinMods(ctrlState)
-            if (uChar != 0) {
-                if ((ctrlState & (LEFT_CTRL | RIGHT_CTRL)) != 0 && uChar >= 1 && uChar <= 26) {
-                    unsafe { LibC.free(recBuf); LibC.free(numRead) }
-                    return Some(KeyEvent(KeyCode.Char(Rune(UInt32(uChar + 0x60))), KeyModifiers(KeyModifiers.CONTROL)))
-                }
-                unsafe { LibC.free(recBuf); LibC.free(numRead) }
-                return Some(KeyEvent(KeyCode.Char(Rune(UInt32(uChar))), mods))
-            }
-            unsafe { LibC.free(recBuf); LibC.free(numRead) }
-            if (vkCode == 0x08) { return Some(KeyEvent(KeyCode.Backspace, mods)) }
-            if (vkCode == 0x09) { return Some(KeyEvent(KeyCode.Tab, mods)) }
-            if (vkCode == 0x0D) { return Some(KeyEvent(KeyCode.Enter, mods)) }
-            if (vkCode == 0x1B) { return Some(KeyEvent(KeyCode.Esc, mods)) }
-            if (vkCode == 0x21) { return Some(KeyEvent(KeyCode.PageUp, mods)) }
-            if (vkCode == 0x22) { return Some(KeyEvent(KeyCode.PageDown, mods)) }
-            if (vkCode == 0x23) { return Some(KeyEvent(KeyCode.End, mods)) }
-            if (vkCode == 0x24) { return Some(KeyEvent(KeyCode.Home, mods)) }
-            if (vkCode == 0x25) { return Some(KeyEvent(KeyCode.Left, mods)) }
-            if (vkCode == 0x26) { return Some(KeyEvent(KeyCode.Up, mods)) }
-            if (vkCode == 0x27) { return Some(KeyEvent(KeyCode.Right, mods)) }
-            if (vkCode == 0x28) { return Some(KeyEvent(KeyCode.Down, mods)) }
-            if (vkCode == 0x2E) { return Some(KeyEvent(KeyCode.Delete, mods)) }
-            if (vkCode == 0x2D) { return Some(KeyEvent(KeyCode.Insert, mods)) }
+        // 防御：句柄只在 enableRawMode() 里设置。万一调用方跳过它（或用别的 Terminal 实例
+        // 判定过 tty），这里拿空指针去 ReadConsoleInputW 就直接是原生崩溃，且没有任何输出。
+        if (this.stdinHandle.isNull()) {
+            this.stdinHandle = unsafe { GetStdHandle(STD_INPUT_HANDLE) }
         }
-        // while(true) 不落空，但 Cangjie 类型系统视 while 为 Unit——补一个不可达的 None 满足返回类型
+        // 24 是 x64 上的 sizeof(INPUT_RECORD)：2 字节 EventType + 2 字节对齐 +
+        // 20 字节联合体（最大成员 MOUSE_EVENT_RECORD）。按 20 或 16 分配都会被
+        // ReadConsoleInputW 写越界 —— 4 字节堆溢出（0xC0000374）。
+        let recBuf = unsafe { LibC.malloc<Byte>(count: INPUT_RECORD_SIZE) }
+        let numRead = unsafe { LibC.malloc<UInt32>(count: 1) }
+        keyTrace("malloc rec=${INPUT_RECORD_SIZE}B numRead=4B recNull=${recBuf.isNull()}")
+        if (recBuf.isNull() || numRead.isNull()) {
+            if (!recBuf.isNull()) { unsafe { LibC.free(recBuf) } }
+            if (!numRead.isNull()) { unsafe { LibC.free(numRead) } }
+            return None
+        }
+        // 缓冲区只在这里释放**一次**：循环里每个 `continue` 都是为了等下一个事件，
+        // 提前 free 再复用这些指针就是 use-after-free —— 症状同样是
+        // 「按一个键之后进程直接消失、退出码 0xC0000374、没有任何输出」。
+        try {
+            while (true) {
+                keyTrace("calling ReadConsoleInputW")
+                let rc = unsafe { ReadConsoleInputW(this.stdinHandle, recBuf, 1, numRead) }
+                if (rc == 0) {
+                    keyTrace("ReadConsoleInputW failed")
+                    return None
+                }
+                let num: UInt32 = unsafe { numRead.read() }
+                if (num == 0) {
+                    return None
+                }
+                let b0: Byte = unsafe { (recBuf).read() }
+                let b1: Byte = unsafe { (recBuf + 1).read() }
+                let eventType = UInt16(b0) | (UInt16(b1) << 8)
+                keyTrace("eventType=${eventType}")
+                if (eventType != KEY_EVENT) { continue }
+                let keyDown: Byte = unsafe { (recBuf + 4).read() }
+                if ((keyDown & 0x01) == 0) { continue }
+                // KEY_EVENT_RECORD 在 INPUT_RECORD 内的偏移（x64 实测）：
+                //   +4 bKeyDown(4) +8 wRepeatCount +10 wVirtualKeyCode +12 wVirtualScanCode
+                //   +14 uChar(2)   +16 dwControlKeyState(4)
+                let ch_l0: Byte = unsafe { (recBuf + 14).read() }
+                let ch_l1: Byte = unsafe { (recBuf + 15).read() }
+                let uChar = UInt16(ch_l0) | (UInt16(ch_l1) << 8)
+                let vk_l0: Byte = unsafe { (recBuf + 10).read() }
+                let vk_l1: Byte = unsafe { (recBuf + 11).read() }
+                let vkCode = UInt16(vk_l0) | (UInt16(vk_l1) << 8)
+                let ck0: UInt32 = UInt32(unsafe { (recBuf + 16).read() })
+                let ck1: UInt32 = UInt32(unsafe { (recBuf + 17).read() })
+                let ck2: UInt32 = UInt32(unsafe { (recBuf + 18).read() })
+                let ck3: UInt32 = UInt32(unsafe { (recBuf + 19).read() })
+                let ctrlState = ck0 | (ck1 << 8) | (ck2 << 16) | (ck3 << 24)
+                let mods = parseWinMods(ctrlState)
+                keyTrace("vk=${vkCode} uChar=${uChar} ctrl=${ctrlState}")
+                // 顺序很重要：Windows 上 Enter/Backspace/Tab/Esc 的 UnicodeChar 分别是
+                // 13/8/9/27，先判 uChar 会把它们当成普通字符插入。
+                if ((ctrlState & (LEFT_CTRL | RIGHT_CTRL)) != 0 && uChar >= 1 && uChar <= 26) {
+                    return Some(KeyEvent(KeyCode.Char(Rune(UInt32(uChar + 0x60))),
+                        KeyModifiers(KeyModifiers.CONTROL)))
+                }
+                if (vkCode == 0x08) { return Some(KeyEvent(KeyCode.Backspace, mods)) }
+                if (vkCode == 0x09) { return Some(KeyEvent(KeyCode.Tab, mods)) }
+                if (vkCode == 0x0D) { return Some(KeyEvent(KeyCode.Enter, mods)) }
+                if (vkCode == 0x1B) { return Some(KeyEvent(KeyCode.Esc, mods)) }
+                if (vkCode == 0x21) { return Some(KeyEvent(KeyCode.PageUp, mods)) }
+                if (vkCode == 0x22) { return Some(KeyEvent(KeyCode.PageDown, mods)) }
+                if (vkCode == 0x23) { return Some(KeyEvent(KeyCode.End, mods)) }
+                if (vkCode == 0x24) { return Some(KeyEvent(KeyCode.Home, mods)) }
+                if (vkCode == 0x25) { return Some(KeyEvent(KeyCode.Left, mods)) }
+                if (vkCode == 0x26) { return Some(KeyEvent(KeyCode.Up, mods)) }
+                if (vkCode == 0x27) { return Some(KeyEvent(KeyCode.Right, mods)) }
+                if (vkCode == 0x28) { return Some(KeyEvent(KeyCode.Down, mods)) }
+                if (vkCode == 0x2E) { return Some(KeyEvent(KeyCode.Delete, mods)) }
+                if (vkCode == 0x2D) { return Some(KeyEvent(KeyCode.Insert, mods)) }
+                // 剩下的是可打印字符：控制字符（< 0x20）与 UTF-16 代理区半字
+                // （0xD800..0xDFFF）都不是合法标量值，构造 Rune 会抛异常，直接跳过。
+                if (uChar >= 0x20 && (uChar < 0xD800 || uChar > 0xDFFF)) {
+                    return Some(KeyEvent(KeyCode.Char(Rune(UInt32(uChar))), mods))
+                }
+            }
+        } finally {
+            unsafe {
+                LibC.free(recBuf)
+                LibC.free(numRead)
+            }
+        }
+        // while(true) 不会落到这里；Cangjie 的类型系统视 while 为 Unit，补一个 None
         None
     }
 
     public func getTerminalSize(): (Int64, Int64) {
-        let buf = unsafe { LibC.malloc<Byte>(count: 22) }
+        // sizeof(CONSOLE_SCREEN_BUFFER_INFO) = 22（x64 实测），多留几字节无妨；
+        // 关键是 srWindow 的偏移：dwSize(0) dwCursorPosition(4) wAttributes(8)
+        // srWindow.Left=10 Top=12 Right=14 Bottom=16。原先从 8 开始读，把 wAttributes
+        // 当成 Left、把 Left 当成 Right，算出来恒为负数 → 永远退化成 80x24。
+        let buf = unsafe { LibC.malloc<Byte>(count: 24) }
         if (unsafe { GetConsoleScreenBufferInfo(this.stdoutHandle, buf) } == 0) {
             unsafe { LibC.free(buf) }
             return (80, 24)
         }
-        let b8: Byte = unsafe { (buf + 8).read() }
-        let b9: Byte = unsafe { (buf + 9).read() }
-        let b10: Byte = unsafe { (buf + 10).read() }
-        let b11: Byte = unsafe { (buf + 11).read() }
-        let b12: Byte = unsafe { (buf + 12).read() }
-        let b13: Byte = unsafe { (buf + 13).read() }
-        let b14: Byte = unsafe { (buf + 14).read() }
-        let b15: Byte = unsafe { (buf + 15).read() }
+        let raw = Array<Byte>(24, repeat: 0)
+        for (i in 0..24) {
+            raw[i] = unsafe { (buf + i).read() }
+        }
         unsafe { LibC.free(buf) }
-        let left = Int64(UInt16(b8) | (UInt16(b9) << 8))
-        let right = Int64(UInt16(b10) | (UInt16(b11) << 8))
-        let top = Int64(UInt16(b12) | (UInt16(b13) << 8))
-        let bottom = Int64(UInt16(b14) | (UInt16(b15) << 8))
-        let cols = right - left + 1
-        let rows = bottom - top + 1
+        let (cols, rows) = windowSizeFromScreenBufferInfo(raw)
         if (cols <= 0 || rows <= 0) { (80, 24) } else { (cols, rows) }
     }
 
     public func isTTY(): Bool {
+        // 句柄要自己取：`this.stdinHandle` 只在 enableRawMode() 里赋值，而调用方通常在
+        // 开 raw mode **之前**就问 isTTY()，那时它还是空指针 —— GetConsoleMode 必然失败，
+        // 真终端里也会被判成非 tty（TUI 因此在 Windows 上永远起不来）。
+        let h = unsafe { GetStdHandle(STD_INPUT_HANDLE) }
         let modePtr = unsafe { LibC.malloc<UInt32>(count: 1) }
-        let result = unsafe { GetConsoleMode(this.stdinHandle, modePtr) }
+        let result = unsafe { GetConsoleMode(h, modePtr) }
         unsafe { LibC.free(modePtr) }
         result != 0
     }
+}
+
+/**
+ * 从 CONSOLE_SCREEN_BUFFER_INFO 的原始字节里取可见窗口大小（列, 行）。
+ *
+ * 抽成纯函数是为了在 Linux 上也能单测：这些偏移错一位就会让 TUI 永远按 80x24 排版，
+ * 而不报任何错（真实的坑：原来从偏移 8 开始读，把 wAttributes 当成 srWindow.Left）。
+ */
+public func windowSizeFromScreenBufferInfo(b: Array<Byte>): (Int64, Int64) {
+    if (b.size < 18) {
+        return (0, 0)
+    }
+    func u16(off: Int64): Int64 {
+        Int64(UInt16(b[off])) | (Int64(UInt16(b[off + 1])) << 8)
+    }
+    let left = u16(10)
+    let top = u16(12)
+    let right = u16(14)
+    let bottom = u16(16)
+    (right - left + 1, bottom - top + 1)
 }
 
 @When[os == "Windows"]
@@ -183,4 +239,15 @@ func parseWinMods(ctrlState: UInt32): KeyModifiers {
     if ((ctrlState & (LEFT_CTRL | RIGHT_CTRL)) != 0) { mods.insert(KeyModifiers.CONTROL) }
     if ((ctrlState & (LEFT_ALT | RIGHT_ALT)) != 0) { mods.insert(KeyModifiers.ALT) }
     mods
+}
+
+/// 按键级调试日志：`XISP_REPL_DEBUG=1` 时把 readKey 的每一步打到 stderr。
+/// 堆损坏这类崩溃没有任何托管异常，只能靠「最后一条日志」定位。
+@When[os == "Windows"]
+func keyTrace(msg: String): Unit {
+    if (let Some(v) <- getVariable("XISP_REPL_DEBUG")) {
+        if (v != "" && v != "0") {
+            eprintln("[key] " + msg)
+        }
+    }
 }

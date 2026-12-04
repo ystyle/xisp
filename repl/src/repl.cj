@@ -66,7 +66,10 @@ public class Repl {
                 print("    ... ")
                 stdout.flush()
             }
-            match (stdin.readln()) {
+            // 不用 getStdIn().readln()：它在 Windows 上遇到 GBK 字节会直接抛
+            // IllegalArgumentException（在 ConsoleReader.readUntil 内部抛，文档说的「不抛」不成立），
+            // REPL 随即退出。readLineStdin() 按字节读、自己解码，见 terminal/src/input_decode.cj。
+            match (readLineStdin()) {
                 case None =>
                     println("")
                     this.running = false
@@ -288,26 +291,52 @@ public class EnhancedRepl {
         this.showBanner = show
     }
 
+    /**
+     * 启动/循环里程碑日志。TUI 出问题时的惯例是「按键然后程序没了、屏幕上什么都没有」：
+     * 异常文本会被清屏和 raw 模式的副作用吞掉，所以把关键节点打到 stderr（重定向到文件即可留存）。
+     * 只在 `XISP_REPL_DEBUG=1` 时输出。
+     */
+    private func trace(msg: String): Unit {
+        if (replDebugEnabled()) {
+            eprintln("[repl] " + msg)
+        }
+    }
+
     public func run(): Unit {
+        this.trace("start; historyPath=${this.historyPath}")
         if (!terminal.isTTY() || !terminal.enableRawMode()) {
+            this.trace("not a tty or raw mode failed -> simple repl")
             let simple = Repl(this.env)
             if (!this.showBanner) { simple.setShowBanner(false) }
             simple.run()
             return
         }
+        this.trace("raw mode on")
         this.history.load(this.historyPath)
+        this.trace("history loaded")
         clearScreen()
         moveTo(0, 0)
         if (this.showBanner) {
             this.printWelcome()
         }
+        this.trace("welcome printed")
+        var iteration: Int64 = 0
         try {
             this.editor.clear()
         this.lastCursorRow = 0
             while (this.running) {
+                iteration++
+                this.trace("render #${iteration}")
                 this.renderEditor()
+                this.trace("waiting key #${iteration}")
                 match (this.terminal.readKey()) {
                     case Some(event) =>
+                        if (replDebugEnabled()) {
+                            eprintln("[repl-key] ${describeKeyEvent(event)}")
+                        }
+                        if (replDebugEnabled()) {
+                            eprintln("[repl-key] ${describeKeyEvent(event)}")
+                        }
                         let action = this.editor.processKey(event)
                         match (action) {
                             case EditorAction.Submit(text) =>
@@ -333,6 +362,10 @@ public class EnhancedRepl {
                     case None => ()
                 }
             }
+        } catch (e: Exception) {
+            // 以前的实现里异常会直接逃出 run()：终端停在 raw 模式、屏幕已被清过，
+            // 用户只看到「按了键程序就没了」。把原因打到 stderr（重定向到文件就能留存）。
+            eprintln("[xisp] REPL 异常退出：${e.toString()}")
         } finally {
             this.terminal.disableRawMode()
             this.history.save(this.historyPath)
@@ -590,4 +623,40 @@ public class EnhancedRepl {
         this.evaluator = Evaluator(this.env)
         this.completer = Completer(this.evaluator)
     }
+}
+
+/** `XISP_REPL_DEBUG=1` 时把每个按键事件打到 stderr —— 排查终端按键映射用。 */
+func replDebugEnabled(): Bool {
+    match (getVariable("XISP_REPL_DEBUG")) {
+        case Some(v) => v != "" && v != "0"
+        case None => false
+    }
+}
+
+/** 按键事件的人读描述（调试日志用）：`Char(a)+SHIFT` / `Enter`。 */
+func describeKeyEvent(event: KeyEvent): String {
+    let name = match (event.code) {
+        case Char(c) => "Char(${c})"
+        case Enter => "Enter"
+        case Esc => "Esc"
+        case Tab => "Tab"
+        case Backspace => "Backspace"
+        case Delete => "Delete"
+        case Left => "Left"
+        case Right => "Right"
+        case Up => "Up"
+        case Down => "Down"
+        case Home => "Home"
+        case End => "End"
+        case PageUp => "PageUp"
+        case PageDown => "PageDown"
+        case Insert => "Insert"
+        case _ => "Other"
+    }
+    var mods = ""
+    if (event.modifiers.contains(KeyModifiers.CONTROL)) { mods = mods + "CTRL+" }
+    if (event.modifiers.contains(KeyModifiers.ALT)) { mods = mods + "ALT+" }
+    if (event.modifiers.contains(KeyModifiers.SHIFT)) { mods = mods + "SHIFT+" }
+    if (mods == "") { mods = "none" }
+    name + " mods=" + mods
 }

@@ -18,8 +18,10 @@ docs-site/.vitepress/cache/
 docs/dist/
 
 # IDE artifacts
+# scripts/build-windows-from-linux.sh 的输出
+dist/
 .arts/target-win
-target-win
+target-win*/
 
 # VSCode debug config dir
 .arts/

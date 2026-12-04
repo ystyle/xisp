@@ -42,6 +42,11 @@ Xisp（星枢）是一个用仓颉（Cangjie）语言编写的嵌入式 Lisp 解
 cjpm build
 ```
 
+**Windows 用户**：Windows 上无法原生编译整个工作区（cjpm 给可执行产物起名带 `::`，Windows
+文件名不允许），请用预编译二进制、WSL 交叉编译（`scripts/build-windows-from-linux.sh`）或
+只编 `cli`；把 `ystyle::xisp` 当库依赖的项目不受影响。详见
+[docs/windows-build.md](docs/windows-build.md)。
+
 ### 运行
 
 ```bash
