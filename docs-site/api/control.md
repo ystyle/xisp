@@ -182,7 +182,6 @@ i    ; => [UnboundVariable] Undefined variable: 'i'
 | 累加 / 累乘 / 极值 | `sum` `product` `max` `min`，或 `xisp-sci` 的 `cangjie::cumsum` |
 | 「重复直到某个条件」/ 带状态的重试 | `while` / `dotimes` |
 
-````
 
 ## 变量修改宏
 
