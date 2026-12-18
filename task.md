@@ -38,6 +38,7 @@
 - ✅ M41: 发版 0.9.5 + GitHub Release 工作流（分发 CLI 二进制）
 - ✅ M42: Windows 构建链路（交叉编译脚本 + 三平台 CI + 文档）
 - ✅ M43: Windows 输入编码修复（GBK 输入不再崩 REPL）
+- ✅ M44: POSIX readKey 跨 64 字节缓冲边界的 UTF-8 拆字修复
 
 ---
 
@@ -2466,3 +2467,22 @@ IllegalArgumentException: Invalid unicode scalar value.
 UTF-8 输入行为不变；Linux 上 UTF-8 管道输入照常。
 
 用例：`InputDecodeTest.*` 5 个（ASCII / UTF-8 原样、GBK 字节不抛、截断 UTF-8 不抛、空行）。
+
+## M44: POSIX readKey 跨 64 字节缓冲边界的 UTF-8 拆字修复 ✅
+
+**现象**：Linux/macOS TUI 里输入较长的中文时，落在输入读取第 64 字节边界上的那个字会变成
+3 个 `U+FFFD`（如“关于”显示成“`���`于”），后续文字不受影响。
+
+**根因**：`PlatformTerminal` 的 `readBuf` 固定 64 字节。`readUtf8Char` 只在
+`readPos == 0` 时才会把剩余字节前移并补读；字符跨边界时 `readPos > 0`，补齐分支被跳过，
+首字节与后续续字节各自按非法引导字节消费成 `U+FFFD`。
+
+**修法**（`terminal/src/posix_impl.cj`）：
+
+- 序列不完整（`readPos + seqLen > readLen`）时，从底层只补读缺的
+  `seqLen - seq.size` 个字节，不把剩余搬缓冲区头、也不多读后续输入；
+- 底层的 `read` 抽成可注入的 `rawRead`，单测用脚本化字节块精确制造 64 字节边界；
+- EOF/流中断凑不齐字符时只产生一个 `U+FFFD`（不再拆成多个）。
+
+用例：`PosixReadKeyTest.*` 5 个（3/4/2 字节字符跨边界、后继输入不被吞、EOF 截断、ESC 箭头键）；
+`xisp` 全量 713 个测试通过。

@@ -42,6 +42,16 @@ public class PlatformTerminal <: Terminal {
     private var readBuf: CPointer<Byte> = unsafe { LibC.malloc<Byte>(count: 64) }
     private var readLen: Int64 = 0
     private var readPos: Int64 = 0
+    /** 底层读函数；生产指向 stdin 的 read(2)，测试注入脚本化字节流。 */
+    private let rawRead: (CPointer<Byte>, Int64) -> Int64
+
+    public init() {
+        this.rawRead = { buf, count => Int64(unsafe { read(STDIN_FD, buf, UIntNative(count)) }) }
+    }
+
+    init(reader: (CPointer<Byte>, Int64) -> Int64) {
+        this.rawRead = reader
+    }
 
     public func enableRawMode(): Bool {
         if (this.rawMode) { return true }
@@ -73,7 +83,7 @@ public class PlatformTerminal <: Terminal {
 
     public func readKey(): ?KeyEvent {
         if (this.readPos >= this.readLen) {
-            this.readLen = Int64(unsafe { read(STDIN_FD, this.readBuf, 64) })
+            this.readLen = this.rawRead(this.readBuf, 64)
             this.readPos = 0
         }
         if (this.readLen <= 0) { return None }
@@ -90,7 +100,7 @@ public class PlatformTerminal <: Terminal {
                     let val: Byte = unsafe { (this.readBuf + this.readPos + i).read() }
                     unsafe { (this.readBuf + i).write(val) }
                 }
-                let more = Int64(unsafe { read(STDIN_FD, this.readBuf + remaining, UIntNative(64 - remaining)) })
+                let more = this.rawRead(unsafe { this.readBuf + remaining }, 64 - remaining)
                 this.readLen = remaining + more
                 this.readPos = 0
                 if (this.readLen <= 0) { return None }
@@ -134,30 +144,39 @@ public class PlatformTerminal <: Terminal {
             this.readPos = this.readPos + 1
             return Some(KeyEvent(KeyCode.Char(Rune(0xFFFD)), KeyModifiers()))
         }
-        if (this.readPos + seqLen > this.readLen) {
-            // 缓冲内序列不完整（跨 read 边界）→ 前移补齐一次
-            if (this.readPos == 0 && this.readLen < 64) {
-                let remaining = this.readLen
-                for (i in 0..remaining) {
-                    let val: Byte = unsafe { (this.readBuf + this.readPos + i).read() }
-                    unsafe { (this.readBuf + i).write(val) }
-                }
-                let more = Int64(unsafe { read(STDIN_FD, this.readBuf + remaining, UIntNative(64 - remaining)) })
-                this.readLen = remaining + more
-                this.readPos = 0
-            }
-            if (this.readPos + seqLen > this.readLen) {
-                // 仍不足（EOF/流中断）：消费引导字节 → 替换符
-                this.readPos = this.readPos + 1
-                return Some(KeyEvent(KeyCode.Char(Rune(0xFFFD)), KeyModifiers()))
-            }
-        }
         let seq = ArrayList<Byte>()
         for (i in 0..seqLen) {
-            seq.add(unsafe { (this.readBuf + this.readPos + i).read() })
+            if (this.readPos + i < this.readLen) {
+                seq.add(unsafe { (this.readBuf + this.readPos + i).read() })
+            }
+        }
+        if (seq.size < seqLen) {
+            // 序列跨 64 字节缓冲边界：readPos..readLen 里只有本字符的前半段
+            // （后面没有别的字节）。只向底层要缺的 seqLen - seq.size 个字节，
+            // 不多读，也就不会丢掉紧跟在字符后面的输入；不需要把剩余搬到缓冲区头
+            // ——旧实现只在 readPos == 0 时才补齐，readPos > 0 时把半个字符
+            // 拆成 3 个 U+FFFD，长中文输入的边界字符因此被吞掉。
+            let missing = seqLen - seq.size
+            let tmp = unsafe { LibC.malloc<Byte>(count: missing) }
+            var got: Int64 = 0
+            while (got < missing) {
+                let n = this.rawRead(unsafe { tmp + got }, missing - got)
+                if (n <= 0) { break }
+                got = got + n
+            }
+            for (i in 0..got) {
+                seq.add(unsafe { (tmp + i).read() })
+            }
+            unsafe { LibC.free(tmp) }
+            this.readPos = this.readLen
+            if (got < missing) {
+                // EOF / 流中断：凑不齐一个字符 → 替换符（不再把续字节各当一字符）
+                return Some(KeyEvent(KeyCode.Char(Rune(0xFFFD)), KeyModifiers()))
+            }
+        } else {
+            this.readPos = this.readPos + seqLen
         }
         let r = decodeUtf8Rune(seq)
-        this.readPos = this.readPos + seqLen
         Some(KeyEvent(KeyCode.Char(r), KeyModifiers()))
     }
 
