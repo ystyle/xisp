@@ -39,6 +39,7 @@
 - ✅ M42: Windows 构建链路（交叉编译脚本 + 三平台 CI + 文档）
 - ✅ M43: Windows 输入编码修复（GBK 输入不再崩 REPL）
 - ✅ M44: POSIX readKey 跨 64 字节缓冲边界的 UTF-8 拆字修复
+- ✅ M45: POSIX readKey 独立 Esc 被阻塞吞掉（Esc 退不出 TUI / 与后续键拼成 Alt+x）修复
 
 ---
 
@@ -2486,3 +2487,21 @@ UTF-8 输入行为不变；Linux 上 UTF-8 管道输入照常。
 
 用例：`PosixReadKeyTest.*` 5 个（3/4/2 字节字符跨边界、后继输入不被吞、EOF 截断、ESC 箭头键）；
 `xisp` 全量 713 个测试通过。
+
+## M45: POSIX readKey 独立 Esc 被阻塞吞掉修复 ✅
+
+**现象**：TUI 里按 Esc 没反应（`/session list` 的会话选择列表退不出来）；Esc 后紧接按 Ctrl+C，
+反而在输入行插入字符 `C`。
+
+**根因**：`readKey` 遇到单独 ESC（缓冲只剩 1 字节且未满 64）时会阻塞再读一次等转义序列；
+独立 Esc 永远不返回，后续任意按键被拼成 Alt+key（ESC + 0x03 被解析成 Alt+C）。
+
+**修法**（`terminal/src/posix_impl.cj`）：
+
+- 新增 `readEscape()`：缓冲里有完整 CSI/SS3 序列直接解析；不完整时用 `poll(STDIN_FD, 20ms)`
+  等一小段，有后续字节就补齐（方向键可能分帧到达），超时只消费 ESC 返回单独 Esc；
+- `poll` 等可读判断抽成可注入的 `waitReadable`，单测可验证「不再发起阻塞读」；
+- 同块内 ESC + 普通字符仍按 Alt+字符 解析，既有语义不变。
+
+用例：`PosixReadKeyTest` 新增 3 个（独立 Esc 不多读、分帧方向键仍解析、同块 ESC+字符为 Alt）；
+实机验证 `/session list` 按 Esc 关闭选择列表，再按 Esc 退出 TUI（EXIT:0）。

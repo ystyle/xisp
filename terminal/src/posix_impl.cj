@@ -27,6 +27,10 @@ foreign func read(fd: Int32, buf: CPointer<Byte>, count: UIntNative): IntNative
 foreign func isatty(fd: Int32): Int32
 
 @When[os != "Windows"]
+@C
+foreign func poll(fds: CPointer<Byte>, nfds: UInt32, timeout: Int32): Int32
+
+@When[os != "Windows"]
 let TIOCGWINSZ: UIntNative = 0x5413
 
 @When[os != "Windows"]
@@ -34,6 +38,20 @@ let STDIN_FD: Int32 = 0
 
 @When[os != "Windows"]
 let TCSANOW: Int32 = 0
+
+/** 短暂等待 stdin 可读：独立 Esc 要靠它区分「单按 Esc」与「转义序列还没到齐」。 */
+@When[os != "Windows"]
+func stdinReadable(timeoutMs: Int64): Bool {
+    let fds = unsafe { LibC.malloc<Byte>(count: 8) }
+    if (fds.isNull()) { return false }
+    for (i in 0..8) { unsafe { (fds + i).write(0) } }
+    // struct pollfd { int fd; short events; short revents; }：Linux/macOS 都是 8 字节、小端
+    // fd = STDIN_FD = 0（全 0）；events = POLLIN = 0x0001（低字节 1）
+    unsafe { (fds + 4).write(1) }
+    let rc = unsafe { poll(fds, 1, Int32(timeoutMs)) }
+    unsafe { LibC.free(fds) }
+    rc > 0
+}
 
 @When[os != "Windows"]
 public class PlatformTerminal <: Terminal {
@@ -44,13 +62,17 @@ public class PlatformTerminal <: Terminal {
     private var readPos: Int64 = 0
     /** 底层读函数；生产指向 stdin 的 read(2)，测试注入脚本化字节流。 */
     private let rawRead: (CPointer<Byte>, Int64) -> Int64
+    /** 等待 stdin 可读（毫秒）；测试注入脚本状态。 */
+    private let waitReadable: (Int64) -> Bool
 
     public init() {
         this.rawRead = { buf, count => Int64(unsafe { read(STDIN_FD, buf, UIntNative(count)) }) }
+        this.waitReadable = { ms => stdinReadable(ms) }
     }
 
-    init(reader: (CPointer<Byte>, Int64) -> Int64) {
+    init(reader: (CPointer<Byte>, Int64) -> Int64, waitReadable: (Int64) -> Bool) {
         this.rawRead = reader
+        this.waitReadable = waitReadable
     }
 
     public func enableRawMode(): Bool {
@@ -89,33 +111,7 @@ public class PlatformTerminal <: Terminal {
         if (this.readLen <= 0) { return None }
         let b0: Byte = unsafe { (this.readBuf + this.readPos).read() }
         if (b0 == 0x1B) {
-            let tryLen = scanSeqLen(this.readBuf, this.readPos, this.readLen)
-            if (tryLen < 0) {
-                if (this.readPos > 0 || this.readLen >= 64) {
-                    this.readPos = this.readPos + 1
-                    return Some(KeyEvent(KeyCode.Esc, KeyModifiers()))
-                }
-                let remaining = this.readLen
-                for (i in 0..remaining) {
-                    let val: Byte = unsafe { (this.readBuf + this.readPos + i).read() }
-                    unsafe { (this.readBuf + i).write(val) }
-                }
-                let more = this.rawRead(unsafe { this.readBuf + remaining }, 64 - remaining)
-                this.readLen = remaining + more
-                this.readPos = 0
-                if (this.readLen <= 0) { return None }
-                let tryAgain = scanSeqLen(this.readBuf, this.readPos, this.readLen)
-                if (tryAgain < 0) {
-                    this.readPos = this.readPos + 1
-                    return Some(KeyEvent(KeyCode.Esc, KeyModifiers()))
-                }
-                let event = parseSeq(this.readBuf, this.readPos, tryAgain)
-                this.readPos = this.readPos + tryAgain
-                return event
-            }
-            let event = parseSeq(this.readBuf, this.readPos, tryLen)
-            this.readPos = this.readPos + tryLen
-            return event
+            return this.readEscape()
         }
         // 多字节 UTF-8（中文/emoji/重音等）：解码为完整 Rune，跨 read 边界自动补齐（避免拆字）
         if (b0 >= 0x80) {
@@ -131,6 +127,59 @@ public class PlatformTerminal <: Terminal {
         if (b0 >= 0x20) {
             return Some(KeyEvent(KeyCode.Char(Rune(UInt32(b0))), KeyModifiers()))
         }
+        None
+    }
+
+    /**
+     * 处理 ESC 开头的按键。
+     *
+     * 旧实现遇到 ESC 在缓冲末尾时会直接阻塞等下一批字节，单独按 Esc 永远不返回；
+     * 后续输入还会和 ESC 拼成 Alt+key（Esc 后按 Ctrl+C 变成插入字符 'C'）。
+     * 现在：缓冲里有完整 CSI/SS3 序列直接解析；不完整时只等一小段（20ms），
+     * 有后续字节就补齐（方向键可能分帧到达），超时就当单独 Esc 返回。
+     */
+    func readEscape(): ?KeyEvent {
+        var guard = 0
+        while (true) {
+            guard = guard + 1
+            if (guard > 8) {
+                this.readPos = this.readPos + 1
+                return Some(KeyEvent(KeyCode.Esc, KeyModifiers()))
+            }
+            let seqLen = scanSeqLen(this.readBuf, this.readPos, this.readLen)
+            if (seqLen >= 0) {
+                let event = parseSeq(this.readBuf, this.readPos, seqLen)
+                this.readPos = this.readPos + seqLen
+                return event
+            }
+            // 不完整：等一小段看后续字节是否到达；超时 → 单独 Esc（只消费 ESC）
+            if (!this.waitReadable(20)) {
+                this.readPos = this.readPos + 1
+                return Some(KeyEvent(KeyCode.Esc, KeyModifiers()))
+            }
+            let remaining = this.readLen - this.readPos
+            if (remaining >= 64) {
+                this.readPos = this.readPos + 1
+                return Some(KeyEvent(KeyCode.Esc, KeyModifiers()))
+            }
+            for (i in 0..remaining) {
+                let val: Byte = unsafe { (this.readBuf + this.readPos + i).read() }
+                unsafe { (this.readBuf + i).write(val) }
+            }
+            this.readPos = 0
+            this.readLen = remaining
+            let more = this.rawRead(unsafe { this.readBuf + remaining }, 64 - remaining)
+            if (more <= 0) {
+                // EOF：当前缓冲首字节仍是 ESC，按单独 Esc 消费；余下字节留给后续 readKey
+                if (this.readLen > 0) {
+                    this.readPos = 1
+                    return Some(KeyEvent(KeyCode.Esc, KeyModifiers()))
+                }
+                return None
+            }
+            this.readLen = this.readLen + more
+        }
+        // while(true) 不会落到这里；Cangjie 视 while 为 Unit，补一个 None
         None
     }
 
